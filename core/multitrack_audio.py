@@ -247,19 +247,28 @@ def remap_segment_to_track_time(seg: Segment, mapping: Sequence[Tuple[float, flo
     segments — timestamps that jump backward relative to segments actually
     sorted correctly.
 
-    Instead, the whole segment is anchored to a single window: whichever
-    one contains its midpoint. Both start and end get that window's one
+    Instead, the whole segment is anchored to a single window: the one it
+    overlaps most in the gated timeline (a segment lying wholly in a gap
+    goes to the nearest window). Both start and end get that window's one
     offset, so real duration is preserved exactly and ordering stays
     monotonic, at the cost of occasionally over- or under-shooting a
     window's own original bounds by the same amount for a segment that
     genuinely straddled two windows.
+
+    Anchoring by the midpoint instead misplaced segments whose midpoint fell
+    in a silence gap: they were shifted by the preceding window's offset
+    into the real silence after it, possibly far from their speech.
     """
     if not mapping:
         return seg
-    midpoint = (seg.start + seg.end) / 2
-    starts = [m[0] for m in mapping]
-    i = bisect.bisect_right(starts, midpoint) - 1
-    i = max(0, min(i, len(mapping) - 1))
-    gated_start, _gated_end, original_start = mapping[i]
+    best_i = 0
+    best_key = (-1.0, float("-inf"))
+    for i, (gated_start, gated_end, _original_start) in enumerate(mapping):
+        overlap = min(seg.end, gated_end) - max(seg.start, gated_start)
+        distance = max(gated_start - seg.end, seg.start - gated_end, 0.0)
+        key = (max(overlap, 0.0), -distance)
+        if key > best_key:
+            best_i, best_key = i, key
+    gated_start, _gated_end, original_start = mapping[best_i]
     shift = original_start - gated_start
     return replace(seg, start=seg.start + shift, end=seg.end + shift)

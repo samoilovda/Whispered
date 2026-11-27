@@ -194,6 +194,23 @@ def test_remap_segment_spanning_two_windows_stays_anchored_to_one_window():
     assert remapped.end == pytest.approx(1200.2)
 
 
+def test_remap_segment_mostly_in_gap_goes_to_the_window_it_overlaps():
+    # Midpoint 1.6 lies in the 1 s gap after window 0, but the segment's
+    # only speech is in window 1: anchoring to window 0 would push it into
+    # the real silence after 11.0 s.
+    mapping = ((0.0, 1.0, 10.0), (2.0, 5.0, 100.0))
+    seg = Segment(start=1.3, end=2.2, text="x")
+    remapped = remap_segment_to_track_time(seg, mapping)
+    assert remapped.start == pytest.approx(99.3)
+    assert remapped.end == pytest.approx(100.2)
+
+
+def test_remap_segment_wholly_in_gap_goes_to_nearest_window():
+    mapping = ((0.0, 1.0, 10.0), (3.0, 5.0, 100.0))
+    seg = Segment(start=2.5, end=2.8, text="x")
+    assert remap_segment_to_track_time(seg, mapping).start == pytest.approx(99.5)
+
+
 def test_remap_segment_empty_mapping_returns_unchanged():
     seg = Segment(start=1.0, end=2.0, text="x")
     assert remap_segment_to_track_time(seg, ()) is seg
