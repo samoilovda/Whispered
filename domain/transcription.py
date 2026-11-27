@@ -33,6 +33,13 @@ class Word:
 
 
 @dataclass
+class ScoredWord(Word):
+    """A word with the engine's own confidence in [0, 1] (GigaAM gives one
+    per token; whisper.cpp in the default flow gives none per word)."""
+    confidence: Optional[float] = None
+
+
+@dataclass
 class Segment:
     """Represents a transcription segment with timing."""
     start: float  # Start time in seconds

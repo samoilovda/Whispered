@@ -87,6 +87,10 @@ class Config:
     performance_mode: str = "balanced"
     batch_vad_enabled: bool = False
     file_language_windows: bool = False
+    # LLM package (tools/llm_package.py): local ONNX models, found in the
+    # models folder or the Hugging Face cache when left empty.
+    silero_vad_onnx_path: str = ""
+    gigaam_model_dir: str = ""
 
     # UI preferences
     # Text size in percent of the design size: 100 / 125 / 150 / 200.
