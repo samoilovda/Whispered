@@ -200,3 +200,19 @@ def test_tokens_to_words_joins_bpe_and_punctuation():
     assert words[1].confidence == pytest.approx(0.8)
     assert words[2].confidence == pytest.approx(0.2)
     assert words[2].end <= 102.0
+
+
+def test_term_fixes_cover_hyphenated_forms_and_word_lists():
+    from core.asr_terms import fix_terms
+    from recording_pipeline import apply_term_fixes
+
+    assert fix_terms("через бот-гермес", _GLOSSARY)[0] == "через бот-Hermes"
+    seg = Segment(1.0, 2.0, "Загрузили на гермес.", words=[
+        ScoredWord(1.0, 1.4, "Загрузили", 0.9), ScoredWord(1.4, 1.5, "на", 0.9),
+        ScoredWord(1.5, 2.0, "гермес.", 0.2)])
+    fixed, n = apply_term_fixes([seg, Segment(3.0, 4.0, "без терминов")])
+    assert n == 1
+    assert fixed[0].text == "Загрузили на Hermes." and fixed[0].words[2].text == "Hermes."
+    assert fixed[1].text == "без терминов"
+    # A fully confident GigaAM segment renders its (fixed) text, not its words.
+    assert marked_text(Segment(0, 1, "Ок, Hermes.", words=[ScoredWord(0, 1, "гермес", 0.9)])) == "Ок, Hermes."

@@ -113,7 +113,11 @@ def marked_text(seg: Segment) -> str:
     """
     text = " ".join(seg.text.split())
     words = seg.words
-    if words and all(isinstance(w, ScoredWord) and w.confidence is not None for w in words):
+    scored = bool(words) and all(isinstance(w, ScoredWord) and w.confidence is not None for w in words)
+    if scored and any(
+        isinstance(w, ScoredWord) and w.confidence is not None and w.confidence < LOW_WORD_CONFIDENCE
+        for w in words
+    ):
         parts: List[str] = []
         run: List[str] = []
         for w in words:
@@ -129,6 +133,8 @@ def marked_text(seg: Segment) -> str:
         if run:
             parts.append(f"{UNSURE_OPEN}{' '.join(run)}{UNSURE_CLOSE}")
         return " ".join(parts)
+    if scored:
+        return text
     if is_unsure_segment(seg) and text:
         return f"{UNSURE_OPEN}{text}{UNSURE_CLOSE}"
     return text

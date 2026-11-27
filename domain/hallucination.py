@@ -99,7 +99,7 @@ def is_credit_line(text: str) -> bool:
     return len(leftover) <= 2 and stripped != norm
 
 
-def collapse_loops(text: str, min_repeats: int = 3, max_ngram: int = 12) -> Tuple[str, int]:
+def collapse_loops(text: str, min_repeats: int = 3, max_ngram: int = 24) -> Tuple[str, int]:
     """Collapse a phrase repeated ``min_repeats``+ times in a row to one copy.
 
     Works on whitespace tokens so punctuation survives. Single-word repeats

@@ -19,7 +19,8 @@ Per track:
      equivalent of ``--max-context 0``), timestamps mapped back;
    * ``gigaam`` — GigaAM v3 e2e-rnnt per window, with real word timings
      and confidences;
-5. drop hallucinations (``domain.hallucination``);
+5. drop hallucinations (``domain.hallucination``) and fix the spelling of
+   project terms (``core.asr_terms``, glossary section "Проекты и сервисы");
 
 then cross-track bleed is suppressed (``core.multitrack_bleed``) and the
 tracks are merged into one ``TranscriptionResult``.
@@ -95,6 +96,7 @@ class PipelineOptions:
     whisper_gap: float = 1.0
     whisper_silence_tolerance: float = 1.0
     bleed_suppression: bool = True
+    fix_terms: bool = True           # glossary "heard as" -> spelling (core/asr_terms.py)
     speaker_names: Dict[str, str] = field(default_factory=dict)  # Zoom name or track id -> name
 
 
@@ -121,6 +123,7 @@ class PipelineResult:
     tracks: List[TrackInfo]
     filters: FilterReport
     bleed_suppressed_seconds: float
+    term_fixes: int
     vad_backend: str
     engine: str
     model: str
@@ -302,6 +305,7 @@ def run_pipeline(
     audios: List[TrackAudio] = []
     results: List[TrackResult] = []
     vad_backend = "energy"
+    term_fixes = 0
     durations: List[float] = []
     n = len(tracks)
     with tempfile.TemporaryDirectory(prefix="whispered-pkg-") as tmp_dir:
@@ -345,6 +349,9 @@ def run_pipeline(
                 kept, report = filter_segments(
                     sorted(segments, key=lambda s: s.start), expand_intervals(speech, tolerance))
                 filters.merge(report)
+                if options.fix_terms:
+                    kept, fixed = apply_term_fixes(kept)
+                    term_fixes += fixed
                 if kind == "single_file" and options.diarize_single_file and kept:
                     kept = _diarize(wav_path, kept, options)
                 audios.append(TrackAudio(source=track.source, segments=tuple(kept),
@@ -384,6 +391,7 @@ def run_pipeline(
         "windows": vars(options.windows),
         "initial_prompt_chars": len(options.initial_prompt or ""),
         "bleed_suppression": options.bleed_suppression,
+        "fix_terms": options.fix_terms,
     }
     if options.engine == "whisper":
         params.update({"no_context": True, "max_context": 0, "no_speech_thold": 0.6,
@@ -391,10 +399,28 @@ def run_pipeline(
                        "n_threads": options.n_threads})
     return PipelineResult(
         result=merged, kind=kind, root=root, mixed_audio=mixed, video=video, tracks=infos,
-        filters=filters, bleed_suppressed_seconds=bleed_seconds, vad_backend=vad_backend,
+        filters=filters, bleed_suppressed_seconds=bleed_seconds, term_fixes=term_fixes,
+        vad_backend=vad_backend,
         engine=options.engine, model=model, params=params,
         wall_seconds=time.monotonic() - started,
     )
+
+
+def apply_term_fixes(segments: List[Segment]) -> Tuple[List[Segment], int]:
+    """Project-term spelling fixes (glossary "heard as" forms) in text and words."""
+    from core.asr_terms import fix_terms
+
+    out: List[Segment] = []
+    total = 0
+    for seg in segments:
+        text, n = fix_terms(seg.text)
+        if not n:
+            out.append(seg)
+            continue
+        total += n
+        words = [replace(w, text=fix_terms(w.text)[0]) for w in seg.words]
+        out.append(replace(seg, text=text, words=words))
+    return out, total
 
 
 def _diarize(wav_path: str, segments: List[Segment], options: PipelineOptions) -> List[Segment]:

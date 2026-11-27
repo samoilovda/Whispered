@@ -53,7 +53,9 @@ def _compiled(glossary_text: str) -> Tuple[Tuple["re.Pattern[str]", str], ...]:
     pairs = []
     for entry in project_entries(glossary_text):
         for variant in sorted(entry.variants, key=len, reverse=True):
-            pattern = r"(?<![\w-])" + r"\s+".join(re.escape(w) for w in variant.split()) + r"(?![\w-])"
+            # Hyphen may border a term ("бот-кларус"), letters may not
+            # ("гермесовский" stays).
+            pattern = r"(?<!\w)" + r"\s+".join(re.escape(w) for w in variant.split()) + r"(?!\w)"
             pairs.append((re.compile(pattern, re.IGNORECASE), entry.term))
     return tuple(pairs)
 

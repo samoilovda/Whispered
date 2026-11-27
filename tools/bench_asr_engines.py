@@ -49,6 +49,7 @@ CONFIGS: Dict[str, Dict[str, Any]] = {
     "whisper-large-v3": {"engine": "whisper", "model": "large-v3"},
     "whisper-large-v3-turbo": {"engine": "whisper", "model": "large-v3-turbo"},
     "whisper-large-v3-turbo+prompt": {"engine": "whisper", "model": "large-v3-turbo", "prompt": True},
+    "whisper-large-v3-turbo-q5_0+prompt": {"engine": "whisper", "model": "large-v3-turbo-q5_0", "prompt": True},
     "whisper-large-v3-turbo-gated": {"engine": "whisper-gated", "model": "large-v3-turbo"},
     "gigaam-v3-e2e-rnnt": {"engine": "gigaam"},
 }
