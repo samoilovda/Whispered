@@ -2,6 +2,11 @@
 
 Offline-first PyQt6 transcription app. These rules apply to every change.
 
+## Session handoff (NOW.md)
+- Start every session by reading `NOW.md`: current state, live branches, next step, traps. It links to details; open those only when the task needs them.
+- Before you finish, or when the session grows long, update `NOW.md` in Russian: replace stale lines instead of appending, keep it under ~50 lines, commit it together with your work.
+- Owner decisions: add one line at the top of the list in `~/Projects/hq/DECISIONS.md` (`- ДД.ММ — <Project>: …`); do not commit in hq, HQ does that.
+
 ## Before you change X, read Y
 
 - `build.py`, `main.py` startup, `packaging/`, `appimage/`, `release.yml`,
