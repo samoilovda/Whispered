@@ -82,6 +82,7 @@ class QueueController(QObject):
         chosen = resolve_transcription(recipe.params, recipe.steps, host._header_transcription_values())
         transcription = {
             "model_name": chosen["model"],
+            "asr_engine": cfg.asr_engine,
             "language": chosen["language"],
             "translate": chosen["translate"],
             "n_threads": get_thread_count(chosen["performance_mode"]),

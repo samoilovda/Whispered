@@ -339,6 +339,12 @@ def _v17_add_search_text(conn: sqlite3.Connection) -> None:
     )
 
 
+def _v18_add_engine_column(conn: sqlite3.Connection) -> None:
+    """Record which ASR engine produced the transcript (e.g.
+    ``whisper.cpp``, ``gigaam-v4``). Empty for legacy records."""
+    conn.execute("ALTER TABLE transcripts ADD COLUMN engine TEXT NOT NULL DEFAULT ''")
+
+
 # Applied in order, tracked via SQLite's built-in `PRAGMA user_version`
 # (see HistoryStore._migrate). Append new migrations here — never edit or
 # reorder an existing one, since a database's user_version records exactly
@@ -361,6 +367,7 @@ _MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _v15_add_review_marks,
     _v16_add_collections,
     _v17_add_search_text,
+    _v18_add_engine_column,
 )
 
 # A transcript_drafts row this code understands; a newer one is left alone.
@@ -449,7 +456,9 @@ _FTS_STATE_REPAIR = "repair_needed"
 _MAX_INDEXED_ARTIFACT_CHARS = 200_000
 
 
-def _result_to_payload(result: Any, model: str = "", speaker_names: dict | None = None) -> str:
+def _result_to_payload(
+    result: Any, model: str = "", speaker_names: dict | None = None, engine: str = ""
+) -> str:
     """Serialize a TranscriptionResult to a JSON string for storage."""
     segments = [
         {
@@ -471,10 +480,13 @@ def _result_to_payload(result: Any, model: str = "", speaker_names: dict | None 
     ]
     # Prefer explicit names; fall back to whatever the result carries.
     names = speaker_names or getattr(result, "speaker_names", None) or {}
+    resolved_engine = engine or getattr(result, "engine", "") or ""
+    resolved_model = model or getattr(result, "model", "") or ""
     data = {
         "language": result.language,
         "duration": result.duration,
-        "model": model,
+        "model": resolved_model,
+        **({"engine": resolved_engine} if resolved_engine else {}),
         "speaker_names": names,
         "segments": segments,
     }
@@ -521,7 +533,7 @@ class HistoryRecord:
     """
 
     __slots__ = ("id", "created_at", "source_path", "source_name", "source_kind",
-                 "duration", "language", "model", "preview", "artifacts", "title")
+                 "duration", "language", "model", "engine", "preview", "artifacts", "title")
 
     def __init__(self, row: sqlite3.Row):
         self.id          = row["id"]
@@ -533,6 +545,7 @@ class HistoryRecord:
         self.duration    = row["duration"]
         self.language    = row["language"]
         self.model       = row["model"]
+        self.engine      = (row["engine"] if "engine" in row.keys() else "") or ""
         self.preview     = row["preview"]
         raw_artifacts = row["artifacts"]
         try:
@@ -770,19 +783,21 @@ class HistoryStore:
 
     def add(self, result: Any, source_path: str, model: str = "",
             speaker_names: dict | None = None, source_kind: str = "file",
-            source_name: str | None = None) -> int:
+            source_name: str | None = None, engine: str = "") -> int:
         """Persist a TranscriptionResult; returns the new row id."""
-        payload = _result_to_payload(result, model, speaker_names)
+        resolved_engine = engine or getattr(result, "engine", "") or ""
+        resolved_model = model or getattr(result, "model", "") or ""
+        payload = _result_to_payload(result, resolved_model, speaker_names, engine=resolved_engine)
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         source_name = source_name or Path(source_path).name or "Live transcript"
         with self._connect() as conn:
             cur = conn.execute(
                 """INSERT INTO transcripts
                    (created_at, source_path, source_name, source_kind, duration, language, model,
-                    json_payload, search_text)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    engine, json_payload, search_text)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (now, source_path, source_name, source_kind, result.duration,
-                 result.language, model, payload, _search_text(payload)),
+                 result.language, resolved_model, resolved_engine, payload, _search_text(payload)),
             )
             # lastrowid is Optional only before a successful INSERT; the
             # execute() above either inserted a row or raised.
@@ -795,7 +810,7 @@ class HistoryStore:
         """Return lightweight metadata rows, newest first."""
         sql = """
             SELECT id, created_at, source_path, source_name, source_kind, duration, language, model,
-                   artifacts, title, substr(json_payload, 1, 300) AS preview
+                   engine, artifacts, title, substr(json_payload, 1, 300) AS preview
             FROM transcripts
             ORDER BY created_at DESC, id DESC
             LIMIT ? OFFSET ?
@@ -820,7 +835,7 @@ class HistoryStore:
         with self._connect() as conn:
             row = conn.execute(
                 """SELECT id, created_at, source_path, source_name, source_kind, duration,
-                          language, model, artifacts, title, json_payload,
+                          language, model, engine, artifacts, title, json_payload,
                           media_path, media_fingerprint, media_changed_at
                    FROM transcripts WHERE id = ?""",
                 (record_id,),
@@ -841,6 +856,7 @@ class HistoryStore:
             "duration": row["duration"],
             "language": row["language"],
             "model": row["model"],
+            "engine": row["engine"] or "",
             "artifacts": artifacts,
             "payload": _payload_to_dict(row["json_payload"]),
             "media_path": row["media_path"] or "",
@@ -1012,7 +1028,7 @@ class HistoryStore:
         # snippet() highlights column 1 (search_text); column 0 is source_name
         sql = """
             SELECT t.id, t.created_at, t.source_path, t.source_name, t.source_kind,
-                   t.duration, t.language, t.model, t.artifacts, t.title,
+                   t.duration, t.language, t.model, t.engine, t.artifacts, t.title,
                    snippet(transcripts_fts, 1, '**', '**', '…', 20) AS preview
             FROM transcripts_fts
             JOIN transcripts t ON t.id = transcripts_fts.rowid
@@ -1036,7 +1052,7 @@ class HistoryStore:
     def _search_titles(self, text: str, limit: int) -> List[HistoryRecord]:
         sql = """
             SELECT id, created_at, source_path, source_name, source_kind, duration, language, model,
-                   artifacts, title, substr(json_payload, 1, 300) AS preview
+                   engine, artifacts, title, substr(json_payload, 1, 300) AS preview
             FROM transcripts
             WHERE title != '' AND title LIKE ? ESCAPE '\\'
             ORDER BY created_at DESC, id DESC
@@ -1050,7 +1066,7 @@ class HistoryStore:
         pattern = _like_pattern(text)
         sql = """
             SELECT id, created_at, source_path, source_name, source_kind, duration, language, model,
-                   artifacts, title, substr(json_payload, 1, 300) AS preview
+                   engine, artifacts, title, substr(json_payload, 1, 300) AS preview
             FROM transcripts
             WHERE search_text LIKE ? ESCAPE '\\' OR source_name LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\'
             ORDER BY created_at DESC, id DESC
@@ -1096,7 +1112,7 @@ class HistoryStore:
         text = query.text.strip()
         columns = (
             "t.id, t.created_at, t.source_path, t.source_name, t.source_kind, "
-            "t.duration, t.language, t.model, t.artifacts, t.title"
+            "t.duration, t.language, t.model, t.engine, t.artifacts, t.title"
         )
         if not text:
             sql_from = "FROM transcripts t"

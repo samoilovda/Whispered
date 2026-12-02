@@ -180,9 +180,9 @@ class LiveSetupPanel(FormSection):
         "Name (~size)" label (no " - description") this combo already
         used, the suffix appended after it."""
         self.model_combo.clear()
-        for key, label, downloaded in whisper_model_options_with_state():
+        for key, label, downloaded in whisper_model_options_with_state("whisper"):
             short_label = label.split(" - ", 1)[0]
-            self.model_combo.addItem(f"{short_label} {model_state_suffix(downloaded)}", key)
+            self.model_combo.addItem(f"{short_label} {model_state_suffix(downloaded, 'whisper')}", key)
 
     def refresh_model_state(self) -> None:
         """Re-check which models are downloaded and rebuild the model

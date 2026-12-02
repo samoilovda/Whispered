@@ -83,6 +83,9 @@ class TranscriptionResult:
     peak_rss_bytes: Optional[int] = None
     vad_applied: bool = False
     removed_repeats: int = 0
+    # Actual ASR engine backend ("whisper.cpp", "gigaam-v4") and model name.
+    engine: str = ""
+    model: str = ""
 
     @property
     def full_text(self) -> str:

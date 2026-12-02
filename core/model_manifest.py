@@ -230,11 +230,106 @@ MANIFEST: dict[str, ModelEntry] = {
         filename="diarization-nemo-titanet-small.onnx",
         extra={"source": "nvidia/speakerverification_titanet_small"},
     ),
+    # -----------------------------------------------------------------------
+    # GigaAM v4 E2E RNN-T ONNX (istupakov/gigaam-v4-onnx, MIT, derived from
+    # ai-sage/GigaAM-v4 MIT) + Silero VAD ONNX for long-form windowing.
+    # Runs on onnxruntime (already bundled) with zero PyTorch dependency.
+    # -----------------------------------------------------------------------
+    "gigaam-v4-config": ModelEntry(
+        key="gigaam-v4-config",
+        url=(
+            "https://huggingface.co/istupakov/gigaam-v4-onnx/resolve/"
+            "a1aca9f54f4e6bb5703836d8978548e2fdab1583/config.json"
+        ),
+        size_bytes=136,
+        sha256="b59c9ed104261ee91ae634e545cded67dd351c9cb80613b54d1fcdd7965eb1a3",
+        license="MIT",
+        filename="gigaam-v4-onnx/config.json",
+        extra={"source": "ai-sage/GigaAM-v4", "repo": "istupakov/gigaam-v4-onnx"},
+    ),
+    "gigaam-v4-vocab": ModelEntry(
+        key="gigaam-v4-vocab",
+        url=(
+            "https://huggingface.co/istupakov/gigaam-v4-onnx/resolve/"
+            "a1aca9f54f4e6bb5703836d8978548e2fdab1583/v4_rnnt_e2e_vocab.txt"
+        ),
+        size_bytes=9_982,
+        sha256="4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923",
+        license="MIT",
+        filename="gigaam-v4-onnx/v4_rnnt_e2e_vocab.txt",
+        extra={"source": "ai-sage/GigaAM-v4", "repo": "istupakov/gigaam-v4-onnx"},
+    ),
+    "gigaam-v4-encoder": ModelEntry(
+        key="gigaam-v4-encoder",
+        url=(
+            "https://huggingface.co/istupakov/gigaam-v4-onnx/resolve/"
+            "a1aca9f54f4e6bb5703836d8978548e2fdab1583/v4_rnnt_encoder.onnx"
+        ),
+        size_bytes=939_673_492,
+        sha256="3dce39d09c3a79ab0843b27fd9d413c85dd68ab3670104e539be34631ce7c8ca",
+        license="MIT",
+        filename="gigaam-v4-onnx/v4_rnnt_encoder.onnx",
+        extra={"source": "ai-sage/GigaAM-v4", "repo": "istupakov/gigaam-v4-onnx"},
+    ),
+    "gigaam-v4-decoder": ModelEntry(
+        key="gigaam-v4-decoder",
+        url=(
+            "https://huggingface.co/istupakov/gigaam-v4-onnx/resolve/"
+            "a1aca9f54f4e6bb5703836d8978548e2fdab1583/v4_rnnt_e2e_decoder.onnx"
+        ),
+        size_bytes=4_602_041,
+        sha256="96f20b9d08dc73cade6fff548d430a531927fb427ed630a8fbf5d6cfc5256852",
+        license="MIT",
+        filename="gigaam-v4-onnx/v4_rnnt_e2e_decoder.onnx",
+        extra={"source": "ai-sage/GigaAM-v4", "repo": "istupakov/gigaam-v4-onnx"},
+    ),
+    "gigaam-v4-joint": ModelEntry(
+        key="gigaam-v4-joint",
+        url=(
+            "https://huggingface.co/istupakov/gigaam-v4-onnx/resolve/"
+            "a1aca9f54f4e6bb5703836d8978548e2fdab1583/v4_rnnt_e2e_joint.onnx"
+        ),
+        size_bytes=2_713_303,
+        sha256="9e7bc2bd45894466793dfae330a332b9cd1b8ec4ba00b270fe3cc2d71bbf7d55",
+        license="MIT",
+        filename="gigaam-v4-onnx/v4_rnnt_e2e_joint.onnx",
+        extra={"source": "ai-sage/GigaAM-v4", "repo": "istupakov/gigaam-v4-onnx"},
+    ),
+    "silero-vad-onnx": ModelEntry(
+        key="silero-vad-onnx",
+        url=(
+            "https://huggingface.co/istupakov/silero-vad-onnx/resolve/"
+            "b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6/silero_vad.onnx"
+        ),
+        size_bytes=2_327_524,
+        sha256="1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
+        license="MIT",
+        filename="silero_vad.onnx",
+        extra={"source": "snakers4/silero-vad", "repo": "istupakov/silero-vad-onnx"},
+    ),
 }
 
+GIGAAM_V4_BUNDLE_KEYS: tuple[str, ...] = (
+    "gigaam-v4-config",
+    "gigaam-v4-vocab",
+    "gigaam-v4-encoder",
+    "gigaam-v4-decoder",
+    "gigaam-v4-joint",
+    "silero-vad-onnx",
+)
 
 def whisper_entry(model_name: str) -> "ModelEntry | None":
     """The manifest entry for whisper model *model_name* (``"tiny"``,
     ``"large-v3-turbo-q8_0"``…), matched by its ``ggml-<name>.bin`` file."""
     filename = f"ggml-{model_name}.bin"
     return next((e for e in MANIFEST.values() if e.key.startswith("whisper-") and e.filename == filename), None)
+
+
+def gigaam_v4_entries() -> list[ModelEntry]:
+    """Return the manifest entries for the GigaAM v4 E2E RNN-T ONNX bundle."""
+    return [MANIFEST[k] for k in GIGAAM_V4_BUNDLE_KEYS if k in MANIFEST]
+
+
+def gigaam_v4_dir_name() -> str:
+    """Subdirectory name inside ``models_dir`` for GigaAM v4 ONNX weights."""
+    return "gigaam-v4-onnx"

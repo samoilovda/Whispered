@@ -481,6 +481,7 @@ class BatchPanel(QWidget):
         enable_diarization: bool = False,
         num_speakers: int | None = None,
         use_gpu: bool = True,
+        asr_engine: str | None = None,
     ):
         """Start the batch processing with given settings."""
         self.processor.start(
@@ -491,6 +492,7 @@ class BatchPanel(QWidget):
             enable_diarization=enable_diarization,
             num_speakers=num_speakers,
             use_gpu=use_gpu,
+            asr_engine=asr_engine,
         )
 
     def cancel_processing(self):

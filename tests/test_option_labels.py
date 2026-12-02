@@ -95,3 +95,47 @@ def test_model_labels_take_one_size_from_the_manifest():
     assert size_label(3_095_033_483) == "3,1 ГБ"
     assert "547" not in whisper_model_label("large-v3-turbo-q5_0")
     load_locale("en")
+
+
+def _write_gigaam_bundle(models_dir):
+    from core.model_manifest import gigaam_v4_entries
+
+    for entry in gigaam_v4_entries():
+        target = models_dir / entry.filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"\0")
+
+
+def test_gigaam_engine_reports_the_gigaam_bundle_state_not_ggml(tmp_path, monkeypatch):
+    monkeypatch.setattr("utils.get_models_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("core.onnx_speech._snapshots", lambda _repo: [])
+    (tmp_path / "ggml-tiny.bin").write_bytes(b"\0")
+
+    missing = whisper_model_options_with_state(asr_engine="gigaam-v4")
+    assert all(downloaded is False for _k, _l, downloaded in missing)
+
+    _write_gigaam_bundle(tmp_path)
+    present = whisper_model_options_with_state(asr_engine="gigaam-v4")
+    assert all(downloaded is True for _k, _l, downloaded in present)
+
+    # Whisper state is untouched by the GigaAM bundle.
+    whisper = dict((k, d) for k, _l, d in whisper_model_options_with_state(asr_engine="whisper"))
+    assert whisper["base"] is False
+
+
+def test_default_engine_follows_config(tmp_path, monkeypatch):
+    import config
+
+    monkeypatch.setattr("utils.get_models_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("core.onnx_speech._snapshots", lambda _repo: [])
+    _write_gigaam_bundle(tmp_path)
+    monkeypatch.setattr(config, "_config", config.Config(asr_engine="gigaam-v4"))
+
+    assert all(d for _k, _l, d in whisper_model_options_with_state())
+
+
+def test_state_suffix_names_gigaam_for_that_engine():
+    load_locale("en")
+    assert "GigaAM" in model_state_suffix(True, asr_engine="gigaam-v4")
+    assert "GigaAM" in model_state_suffix(False, asr_engine="gigaam-v4")
+    assert model_state_suffix(True) == tr("model_state_downloaded")

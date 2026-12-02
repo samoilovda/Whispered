@@ -464,10 +464,27 @@ class SettingsDialog(QDialog):
             self._source_folder_edit.setText(folder)
 
     def _build_transcription_tab(self) -> QWidget:
+        from core.asr_engines import ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_WHISPER
+
         tab = QWidget()
         layout = QFormLayout(tab)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
+
+        # ASR engine (Whisper / GigaAM v4)
+        self._engine_combo = QComboBox()
+        self._combo_items(self._engine_combo, [
+            ("settings_asr_engine_whisper", ASR_ENGINE_WHISPER),
+            ("settings_asr_engine_gigaam_v4", ASR_ENGINE_GIGAAM_V4),
+        ])
+        self._row(layout, "settings_asr_engine", self._engine_combo)
+
+        self._engine_hint = QLabel()
+        self._tt(self._engine_hint, "settings_asr_engine_hint")
+        self._engine_hint.setProperty("role", "muted")
+        self._engine_hint.setProperty("size", "small")
+        self._engine_hint.setWordWrap(True)
+        layout.addRow(self._engine_hint)
 
         # Default model
         self._model_combo = QComboBox()
@@ -771,6 +788,8 @@ class SettingsDialog(QDialog):
         self._source_folder_edit.setText(cfg.source_folder)
 
         # Transcription
+        idx = self._engine_combo.findData(cfg.asr_engine)
+        self._engine_combo.setCurrentIndex(idx if idx >= 0 else 0)
         idx = self._model_combo.findData(cfg.default_model)
         self._model_combo.setCurrentIndex(idx if idx >= 0 else 0)
         idx = self._lang_combo.findData(cfg.default_language)
@@ -847,6 +866,7 @@ class SettingsDialog(QDialog):
         cfg.source_folder = self._source_folder_edit.text().strip()
 
         # Transcription
+        cfg.asr_engine = self._engine_combo.currentData() or "whisper"
         cfg.default_model = self._model_combo.currentData() or "large-v3-turbo"
         cfg.default_language = self._lang_combo.currentData() or "auto"
         cfg.performance_mode = self._perf_combo.currentData() or "balanced"

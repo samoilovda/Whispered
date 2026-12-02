@@ -15,6 +15,23 @@ from PyQt6.QtCore import QObject, Qt, pyqtSignal
 
 
 from utils import get_cached_gpu
+from core import asr_engines
+from core.asr_engines import (
+    ASR_ENGINE_WHISPER,
+    BACKEND_GIGAAM_V4,
+    BACKEND_WHISPER_CPP,
+    CUT_FALLBACK_WHISPER_CPP_MESSAGE,
+    GIGAAM_FALLBACK_LANG_MESSAGE,
+    GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE,
+    GIGAAM_V4_LANGUAGES,
+    REPETITION_RETRY_TEMPERATURE as _REPETITION_RETRY_TEMPERATURE,
+    clamp_timestamp as _clamp_timestamp,  # noqa: F401 (re-exported)
+    group_words_into_segments as _group_words_into_segments,  # noqa: F401 (re-exported)
+    raw_whisper_cpp_to_segments as _raw_to_segments,  # noqa: F401 (re-exported)
+    retry_decode_params_whisper_cpp as _retry_decode_params,  # noqa: F401 (re-exported)
+    shift_segments,
+    vad_params_whisper_cpp as _vad_params,  # noqa: F401 (re-exported)
+)
 from core.base_worker import BaseWorker
 from core.logger import get_logger
 from core.long_pause import (
@@ -103,46 +120,6 @@ def _confidence(value) -> Optional[float]:
     return conf if 0.0 <= conf <= 1.0 else None
 
 
-def _group_words_into_segments(words: list) -> list:
-    """Group word-level items into phrase Segments.
-
-    Called when word_timestamps=True: whisper emits one raw segment per word;
-    this re-groups them into readable phrases using punctuation and pause heuristics.
-    """
-    if not words:
-        return []
-
-    segments = []
-    phrase: list = []
-
-    def _flush(phrase):
-        if not phrase:
-            return
-        raw = ''.join(w.text for w in phrase)
-        # collapse multiple spaces that whisper sometimes emits
-        text = re.sub(r' {2,}', ' ', raw).strip()
-        segments.append(Segment(
-            start=phrase[0].start,
-            end=phrase[-1].end,
-            text=text,
-            speaker=None,
-            words=list(phrase),
-        ))
-
-    for i, word in enumerate(words):
-        if phrase:
-            prev = phrase[-1]
-            pause = word.start - prev.end
-            ends_sentence = prev.text.rstrip().endswith(('.', '?', '!', '…'))
-            if ends_sentence or pause > _PHRASE_PAUSE_GAP or len(phrase) >= _PHRASE_MAX_WORDS:
-                _flush(phrase)
-                phrase = []
-        phrase.append(word)
-
-    _flush(phrase)
-    return segments
-
-
 def _coalesce_batch_segments(segments: list[Segment]) -> list[Segment]:
     """Merge adjacent offline fragments into readable sentence-level cues.
 
@@ -217,112 +194,11 @@ def _build_initial_prompt(vocabulary: list[str]) -> Optional[str]:
     return joined or None
 
 
-def _vad_params(models_dir: str) -> dict[str, Any]:
-    from core.model_manifest import MANIFEST, VAD_MODEL_KEY
-
-    entry = MANIFEST[VAD_MODEL_KEY]
-    path = os.path.join(models_dir, entry.filename)
-    try:
-        from pywhispercpp.constants import PARAMS_SCHEMA
-
-        if {"vad", "vad_model_path"} <= PARAMS_SCHEMA.keys() and os.path.getsize(path) == entry.size_bytes:
-            return {"vad": True, "vad_model_path": path}
-    except (ImportError, OSError):
-        pass
-    logger.warning("File VAD unavailable: the Silero model or a compatible whisper binding is missing")
-    return {}
-
-
 def _detect_language_in_windows(model: Any, path: str) -> Optional[tuple[str, float, bool]]:
     """Vote across bounded, non-quiet windows of normalized PCM."""
-    import numpy as np
-
-    votes: dict[str, list[float]] = {}
-    try:
-        with wave.open(path, "rb") as wav:
-            if (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) != (16000, 2, 1):
-                return None
-            window = 5 * wav.getframerate()
-            total = wav.getnframes()
-            if total < 2 * window:
-                return None
-            remaining = total - window
-            offsets = (0, remaining // 2, remaining) if total >= 3 * window else (0, remaining)
-            for offset in offsets:
-                wav.setpos(offset)
-                pcm = np.frombuffer(wav.readframes(window), dtype="<i2").astype(np.float32) / 32768
-                if len(pcm) < 16000 or float(pcm.std()) < 0.003:
-                    continue
-                try:
-                    (language, probability), _ = model.auto_detect_language(pcm)
-                except (RuntimeError, ValueError, TypeError, IndexError):
-                    continue
-                confidence = float(probability)
-                if language and math.isfinite(confidence):
-                    votes.setdefault(language, []).append(confidence)
-    except (OSError, EOFError, wave.Error):
-        return None
-    if not votes:
-        return None
-    best = max(votes, key=lambda lang: (len(votes[lang]), sum(votes[lang])))
-    confidence = sum(votes[best]) / len(votes[best])
-    return best, confidence, len(votes) > 1 or confidence < 0.65
-
-
-# Temperature used for the single fallback retry of a detected repetition loop.
-# Verified against pywhispercpp.constants.PARAMS_SCHEMA ("temperature", "temperature_inc").
-_REPETITION_RETRY_TEMPERATURE = 0.4
-
-
-def _clamp_timestamp(value: float, duration: float) -> float:
-    """Clamp a shifted segment/word timestamp inside [0, duration] when known."""
-    value = max(0.0, value)
-    return min(value, duration) if duration > 0.0 else value
-
-
-def _raw_to_segments(
-    segments_raw: list[Any],
-    *,
-    word_timestamps: bool,
-    offset_sec: float = 0.0,
-    duration: float = 0.0,
-) -> list[Segment]:
-    """Convert raw pywhispercpp segments into domain ``Segment`` objects shifted by ``offset_sec``."""
-    if word_timestamps:
-        words: list[Word] = []
-        for s in segments_raw:
-            start = _clamp_timestamp(offset_sec + s.t0 / 100.0, duration)
-            end = max(start, _clamp_timestamp(offset_sec + s.t1 / 100.0, duration))
-            words.append(Word(start=start, end=end, text=s.text))
-        return _group_words_into_segments(words)
-
-    segments: list[Segment] = []
-    for seg in segments_raw:
-        start = _clamp_timestamp(offset_sec + seg.t0 / 100.0, duration)
-        end = max(start, _clamp_timestamp(offset_sec + seg.t1 / 100.0, duration))
-        segments.append(Segment(
-            start=start,
-            end=end,
-            text=seg.text,
-            speaker=None,
-            confidence=_confidence(getattr(seg, "probability", None)),
-        ))
-    return segments
-
-
-def _retry_decode_params(base_params: dict[str, Any]) -> dict[str, Any]:
-    """Build retry decode kwargs with temperature > 0 verified against PARAMS_SCHEMA."""
-    retry_params = dict(base_params)
-    try:
-        from pywhispercpp.constants import PARAMS_SCHEMA
-        schema_keys = set(PARAMS_SCHEMA.keys())
-    except ImportError:
-        schema_keys = set()
-    if not schema_keys or "temperature" in schema_keys:
-        retry_params["temperature"] = _REPETITION_RETRY_TEMPERATURE
-    if "temperature_inc" in schema_keys:
-        retry_params.setdefault("temperature_inc", 0.2)
-    return retry_params
+    return asr_engines._vote_language_windows(
+        path, lambda pcm: model.auto_detect_language(pcm)[0]
+    )
 
 
 def _run_transcription_process(
@@ -340,6 +216,7 @@ def _run_transcription_process(
     batch_vad: bool = False,
     language_windows: bool = False,
     min_pause_seconds: float = DEFAULT_MIN_PAUSE_SECONDS,
+    asr_engine: str = ASR_ENGINE_WHISPER,
 ):
     """Run transcription in a separate process to allow hard cancellation."""
     temp_wav_path = None
@@ -372,86 +249,103 @@ def _run_transcription_process(
 
         q.put(('progress', 10, "Loading model (downloading if needed)..."))
 
-        # Load the model (will download if not present)
         from utils import get_models_dir
         models_dir = get_models_dir()
-        try:
-            from pywhispercpp.model import Model
-            started = time.monotonic()
-            model = Model(
-                model_name,
-                models_dir=models_dir,
-                context_params={"use_gpu": use_gpu},
-            )
-            stage_seconds["model_load"] = time.monotonic() - started
-        except MemoryError:
-            q.put(('error', "transcribe_error_memory", {"model": model_name}))
-            return
-        except Exception as e:
-            q.put(('error', "transcribe_error_model", {"model": model_name, "error": str(e)}))
+
+        requested_backend, notices = asr_engines.select_backend(
+            asr_engine,
+            language=language,
+            translate=translate,
+            word_timestamps=word_timestamps,
+        )
+        for notice in notices:
+            logger.info("ASR engine fallback: %s", notice)
+            q.put(('progress', 10, notice))
+
+        def _load_backend(target_backend: str) -> Optional[asr_engines.ASREngine]:
+            load_started = time.monotonic()
+            current = target_backend
+
+            if current == BACKEND_GIGAAM_V4:
+                try:
+                    eng = asr_engines.create_gigaam_v4_engine(
+                        models_dir=models_dir,
+                        n_threads=n_threads,
+                        fallback_whisper_model=model_name,
+                        use_gpu=use_gpu,
+                    )
+                    stage_seconds["model_load"] = stage_seconds.get("model_load", 0.0) + (
+                        time.monotonic() - load_started
+                    )
+                    logger.info("Loaded ASR engine: %s (model=%s)", eng.name, eng.model_id)
+                    return eng
+                except Exception as exc:
+                    logger.warning("GigaAM v4 failed to load, falling back to Whisper: %s", exc)
+                    q.put(('progress', 10, GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE))
+
+            try:
+                eng = asr_engines.create_whisper_cpp_engine(
+                    model_name=model_name,
+                    models_dir=models_dir,
+                    n_threads=n_threads,
+                    use_gpu=use_gpu,
+                    batch_vad=batch_vad,
+                )
+                stage_seconds["model_load"] = stage_seconds.get("model_load", 0.0) + (
+                    time.monotonic() - load_started
+                )
+                logger.info("Loaded ASR engine: %s (model=%s)", eng.name, eng.model_id)
+                return eng
+            except MemoryError:
+                q.put(('error', "transcribe_error_memory", {"model": model_name}))
+                return None
+            except Exception as exc:
+                q.put(('error', "transcribe_error_model", {"model": model_name, "error": str(exc)}))
+                return None
+
+        engine = _load_backend(requested_backend)
+        if engine is None:
             return
 
         q.put(('progress', 15, "Preparing transcription..."))
 
-        # Use thread count from settings. Heterogeneous by design — this is
-        # the pywhispercpp kwargs bag (ints, strs, bools, floats).
-        params: dict[str, Any] = {
-            'n_threads': n_threads,
-        }
-        if batch_vad and not word_timestamps:
-            params.update(_vad_params(models_dir))
-
-        # Resolve language before transcribing. pywhispercpp defaults to an
-        # empty language ('' — not real auto-detection) when the parameter is
-        # omitted, which makes whisper.cpp decode non-English speech as if it
-        # were English and fall into severe repetition-loop hallucinations.
-        # detect_language=True alone only runs detection and returns no
-        # segments, so auto mode needs an explicit detect-then-transcribe.
+        # Resolve language once per file.
         if language != 'auto':
-            params['language'] = language
+            resolved_language = language
         else:
             # After "Preparing" (15 %): the bar must not step back.
             q.put(('progress', 16, "Detecting language..."))
             started = time.monotonic()
             try:
-                detected = _detect_language_in_windows(model, audio_path) if language_windows else None
-                if detected is None:
-                    (detected_lang, probability), _ = model.auto_detect_language(audio_path)
-                    confidence = float(probability)
-                else:
-                    detected_lang, confidence, uncertain = detected
-                    if uncertain:
-                        q.put(('progress', 16, LANGUAGE_UNCERTAIN_MESSAGE))
+                detected_lang, confidence, uncertain = engine.detect_language(
+                    audio_path, language_windows=language_windows
+                )
+                if uncertain:
+                    q.put(('progress', 16, LANGUAGE_UNCERTAIN_MESSAGE))
                 logger.info("Auto-detected language: %s (p=%.3f)", detected_lang, confidence)
-                params['language'] = detected_lang
+                resolved_language = detected_lang
             except Exception as e:
                 logger.warning("Language auto-detection failed, falling back to English: %s", e)
-                params['language'] = 'en'
+                resolved_language = 'en'
                 # Said out loud: a Russian recording decoded as English is
                 # garbage (audit 2026-11-04 W13); MainWindow warns at the end.
                 q.put(('progress', 16, LANGUAGE_FALLBACK_MESSAGE))
             stage_seconds["language_detection"] = time.monotonic() - started
 
-        # Enable translation if requested
-        if translate:
-            params['translate'] = True
+            if engine.name == BACKEND_GIGAAM_V4 and resolved_language.lower() not in GIGAAM_V4_LANGUAGES:
+                logger.info(
+                    "Auto-detected language %r is not supported by GigaAM v4; falling back to Whisper",
+                    resolved_language,
+                )
+                q.put(('progress', 16, GIGAAM_FALLBACK_LANG_MESSAGE))
+                engine = _load_backend(BACKEND_WHISPER_CPP)
+                if engine is None:
+                    return
 
-        # Custom vocabulary / initial prompt
         if initial_prompt:
-            params['initial_prompt'] = initial_prompt
             # Custom vocabulary can contain names and other private context;
             # record only diagnostic size, never its contents.
             logger.info("Using initial prompt (%d chars)", len(initial_prompt))
-
-        # Tweaks for improving transcription quality
-        params['no_context'] = True  # Equivalent to condition_on_previous_text=False
-        params['no_speech_thold'] = 0.6 # no_speech_threshold
-
-        # Video mode: request word-level timing (one raw segment per word)
-        if word_timestamps:
-            params['token_timestamps'] = True
-            params['split_on_word'] = True
-            params['max_len'] = 1
 
         # Converted PCM preserves the full audio timeline, including trailing silence.
         try:
@@ -484,33 +378,34 @@ def _run_transcription_process(
             max_shown_sec = shown_sec
             q.put(('progress', pct, f"Transcribing... {shown_sec}s / {int(duration)}s"))
 
-        # Detect long silence pauses on 16 kHz WAV so whisper.cpp never decodes
-        # minutes-long silence stretches that trigger post-pause loops.
+        # Detect long silence pauses on 16 kHz WAV for every engine so long
+        # silence stretches are skipped uniformly before decoding.
         pauses = (
             detect_long_pauses_wav(audio_path, min_pause_sec=min_pause_seconds)
             if min_pause_seconds > 0.0
             else []
         )
 
-        # Run transcription
+        # Run transcription through the unified ASREngine contract.
         q.put(('progress', 20, "Transcribing audio..."))
-        # extract_probability adds whisper.cpp's per-segment confidence
-        # (R6); measured: same text, no measurable slowdown.
         started = time.monotonic()
-        segment_groups: list[list[Segment]] = []
-        if not pauses:
-            def segment_cb(seg: Any) -> None:
-                emit_decode_progress(seg.t1 / 100.0)
 
-            segments_raw = model.transcribe(
-                audio_path, new_segment_callback=segment_cb, extract_probability=True, **params,
-            )
-            segment_groups.append(
-                _raw_to_segments(
-                    segments_raw, word_timestamps=word_timestamps, offset_sec=0.0, duration=duration,
+        def _decode_all(active_engine: asr_engines.ASREngine) -> list[list[Segment]]:
+            groups: list[list[Segment]] = []
+            if not pauses:
+                audio_slice = read_wav_slice_float32(audio_path, 0.0, duration) if duration > 0.0 else None
+                raw_segs = active_engine.transcribe_slice(
+                    audio_slice if audio_slice is not None else [],
+                    language=resolved_language,
+                    translate=translate,
+                    initial_prompt=initial_prompt,
+                    word_timestamps=word_timestamps,
+                    on_segment_end=emit_decode_progress,
+                    audio_path=audio_path,
                 )
-            )
-        else:
+                groups.append(shift_segments(raw_segs, offset_sec=0.0, duration=duration))
+                return groups
+
             chunks = speech_chunks_from_pauses(duration, pauses)
             logger.info(
                 "Detected %d long silence pause(s) (>= %.1fs); transcribing %d speech chunk(s)",
@@ -521,45 +416,61 @@ def _run_transcription_process(
                 if audio_slice is None or audio_slice.size == 0:
                     continue
 
-                def chunk_cb(seg: Any, offset: float = chunk_start) -> None:
-                    emit_decode_progress(offset + seg.t1 / 100.0)
+                def _chunk_progress(rel_end: float, offset: float = chunk_start) -> None:
+                    emit_decode_progress(offset + rel_end)
 
-                chunk_raw = model.transcribe(
-                    audio_slice, new_segment_callback=chunk_cb, extract_probability=True, **params,
+                chunk_segs = active_engine.transcribe_slice(
+                    audio_slice,
+                    language=resolved_language,
+                    translate=translate,
+                    initial_prompt=initial_prompt,
+                    word_timestamps=word_timestamps,
+                    on_segment_end=_chunk_progress,
                 )
-                segment_groups.append(
-                    _raw_to_segments(
-                        chunk_raw,
-                        word_timestamps=word_timestamps,
-                        offset_sec=chunk_start,
-                        duration=duration,
-                    )
+                groups.append(
+                    shift_segments(chunk_segs, offset_sec=chunk_start, duration=duration)
                 )
                 emit_decode_progress(chunk_end)
+            return groups
+
+        try:
+            segment_groups = _decode_all(engine)
+        except Exception as exc:
+            if word_timestamps and engine.name != BACKEND_WHISPER_CPP:
+                logger.warning(
+                    "Word timestamps failed on %s (%s); falling back to whisper.cpp",
+                    engine.name, exc,
+                )
+                q.put(('progress', 20, CUT_FALLBACK_WHISPER_CPP_MESSAGE))
+                engine = _load_backend(BACKEND_WHISPER_CPP)
+                if engine is None:
+                    return
+                segment_groups = _decode_all(engine)
+            else:
+                raise
 
         # Safety net against repetition loops anywhere in the recording:
         # runs per speech chunk (so retries never bridge skipped long pauses),
-        # after all normal decoding finishes (so pywhispercpp's sticky params
-        # cannot leak retry temperature into later chunks).
-        retry_params = _retry_decode_params(params)
+        # re-running any looping window through the SAME engine.
+        active_engine = engine
 
         def _retry_loop_window(win_start: float, win_end: float) -> Optional[list[Segment]]:
             audio_slice = read_wav_slice_float32(audio_path, win_start, win_end)
             if audio_slice is None or audio_slice.size == 0:
                 return None
             try:
-                retry_raw = model.transcribe(
-                    audio_slice, extract_probability=True, **retry_params,
+                retry_segs = active_engine.transcribe_slice(
+                    audio_slice,
+                    language=resolved_language,
+                    translate=translate,
+                    initial_prompt=initial_prompt,
+                    word_timestamps=word_timestamps,
+                    retry_temperature=_REPETITION_RETRY_TEMPERATURE,
                 )
             except Exception as exc:
                 logger.warning("Repetition-guard retry failed: %s", exc)
                 return None
-            return _raw_to_segments(
-                retry_raw,
-                word_timestamps=word_timestamps,
-                offset_sec=win_start,
-                duration=duration,
-            )
+            return shift_segments(retry_segs, offset_sec=win_start, duration=duration)
 
         segments = []
         total_windows_detected = 0
@@ -649,13 +560,15 @@ def _run_transcription_process(
         # Create result
         result = TranscriptionResult(
             segments=segments,
-            language=params['language'],
+            language=resolved_language,
             duration=duration or max(segment.end for segment in segments),
             source_duration=duration or None,
             stage_seconds=stage_seconds,
             peak_rss_bytes=peak_rss,
-            vad_applied=bool(params.get("vad")),
+            vad_applied=bool(engine.vad_applied),
             removed_repeats=total_removed_repeats,
+            engine=engine.name,
+            model=engine.model_id,
         )
 
         q.put(('progress', 100, "Complete!"))
@@ -720,6 +633,7 @@ class TranscriptionWorker(BaseWorker):
         batch_vad: bool = False,
         language_windows: bool = False,
         long_pause_min_seconds: float = DEFAULT_MIN_PAUSE_SECONDS,
+        asr_engine: str = ASR_ENGINE_WHISPER,
     ):
         super().__init__(parent)
         self.filepath = filepath
@@ -735,6 +649,7 @@ class TranscriptionWorker(BaseWorker):
         self.batch_vad = batch_vad
         self.language_windows = language_windows
         self.long_pause_min_seconds = long_pause_min_seconds
+        self.asr_engine = asr_engine
         self._process = None
 
     def _on_error(self, msg: str) -> None:
@@ -763,6 +678,7 @@ class TranscriptionWorker(BaseWorker):
                 self.batch_vad,
                 self.language_windows,
                 self.long_pause_min_seconds,
+                self.asr_engine,
             )
         )
         self._process.start()
@@ -872,6 +788,7 @@ class Transcriber:
         batch_vad: Optional[bool] = None,
         language_windows: Optional[bool] = None,
         long_pause_min_seconds: Optional[float] = None,
+        asr_engine: Optional[str] = None,
     ) -> Optional[TranscriptionWorker]:
         """
         Start a transcription job.
@@ -900,12 +817,12 @@ class Transcriber:
         # Cancel any existing job
         self.cancel()
 
-        if not models_ready and not self.prepare_models(model_name, enable_diarization):
-            if on_error:
-                on_error("Model download was cancelled or failed.")
-            return None
-
-        if batch_vad is None or language_windows is None or long_pause_min_seconds is None:
+        if (
+            batch_vad is None
+            or language_windows is None
+            or long_pause_min_seconds is None
+            or asr_engine is None
+        ):
             from config import get_config
 
             cfg = get_config()
@@ -914,6 +831,14 @@ class Transcriber:
             long_pause_min_seconds = (
                 cfg.long_pause_min_seconds if long_pause_min_seconds is None else long_pause_min_seconds
             )
+            asr_engine = cfg.asr_engine if asr_engine is None else asr_engine
+
+        if not models_ready and not self.prepare_models(
+            model_name, enable_diarization, asr_engine=asr_engine
+        ):
+            if on_error:
+                on_error("Model download was cancelled or failed.")
+            return None
 
         # Create new worker
         worker = TranscriptionWorker(
@@ -930,6 +855,7 @@ class Transcriber:
             batch_vad=batch_vad,
             language_windows=language_windows,
             long_pause_min_seconds=long_pause_min_seconds,
+            asr_engine=asr_engine,
         )
 
         # Connect signals
@@ -948,32 +874,39 @@ class Transcriber:
         return worker
 
     @staticmethod
-    def prepare_models(model_name: str, enable_diarization: bool = False) -> bool:
-        """Verify/download models from the GUI thread before worker startup.
+    def prepare_models(
+        model_name: str,
+        enable_diarization: bool = False,
+        *,
+        asr_engine: str = ASR_ENGINE_WHISPER,
+    ) -> bool:
+        """Verify models from the GUI thread before worker startup.
 
         This method no longer imports ``ui.model_downloader`` directly.
         Callers on the GUI thread should open download dialogs themselves and
         then call this method, or provide an alternative progress mechanism.
 
-        The bare minimum check: if the model file is present (any size > 0)
-        we consider it ready and let the native parser validate it on load.
-        No size/sha256 check here (hashing a 1.6 GB model on every run is
-        too slow): the downloader verifies a model once, when it fetches it
-        through ``core.model_repository``.
+        The default engine checks the GGML Whisper model (as Live needs);
+        file/batch paths pass ``asr_engine`` explicitly.
         """
+        del enable_diarization
         try:
             from utils import get_models_dir
-            import os
-            model_file = os.path.join(get_models_dir(), f"ggml-{model_name}.bin")
-            if not os.path.exists(model_file) or os.path.getsize(model_file) == 0:
-                logger.warning(
-                    "prepare_models: model file not found or empty: %s",
-                    model_file,
-                )
-                return False
-            # Diarization models are not checked here: diarizer.py
-            # downloads them (46 MB, sha256-pinned) on first use.
-            return True
+
+            models_dir = get_models_dir()
+            if asr_engines.has_local_model(
+                model_name,
+                asr_engine=asr_engine,
+                models_dir=models_dir,
+            ):
+                return True
+            logger.warning(
+                "prepare_models: model files not found for engine=%s model=%s in %s",
+                asr_engine,
+                model_name,
+                models_dir,
+            )
+            return False
         except Exception as exc:
             logger.warning("Model check failed: %s", exc)
             return False

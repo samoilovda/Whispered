@@ -2531,6 +2531,7 @@ class MainWindow(QMainWindow):
         vocab = recipe_whisper_terms(recipe.params.get("vocabulary")) + (get_config().custom_vocabulary or [])
         prompt = _build_initial_prompt(vocab) if vocab else None
         # Start transcription
+        cfg = get_config()
         self.transcriber.transcribe(
             filepath=filepath,
             model_name=model,
@@ -2548,6 +2549,7 @@ class MainWindow(QMainWindow):
             # for non-Latin scripts first.
             word_timestamps=False,
             use_gpu=self._use_gpu,
+            asr_engine=cfg.asr_engine,
             on_progress=self._on_progress,
             on_finished=self._on_finished,
             on_error=self._on_error
@@ -2558,20 +2560,44 @@ class MainWindow(QMainWindow):
         self.operations.cancel(key)
 
     def _ensure_whisper_model(self, model: str) -> bool:
-        """Offer to download a missing whisper model; True when it is present.
+        """Offer to download a missing ASR model; True when it is present.
 
         Single-file, batch and recipe runs share this one path: the
         downloader dialog lives on the GUI thread, the workers only see
-        already prepared models.
+        already prepared models. The model checked is the one the selected
+        ``Config.asr_engine`` needs (GigaAM v4 bundle or GGML Whisper).
         """
-        if Transcriber.prepare_models(model):
+        return self._ensure_asr_model(model, get_config().asr_engine)
+
+    def _ensure_ggml_whisper_model(self, model: str) -> bool:
+        """Same offer for the GGML Whisper model, whatever ``asr_engine`` is.
+
+        Live and Course Capture always decode with whisper.cpp.
+        """
+        from core.asr_engines import ASR_ENGINE_WHISPER
+
+        return self._ensure_asr_model(model, ASR_ENGINE_WHISPER)
+
+    def _ensure_asr_model(self, model: str, engine: str) -> bool:
+        from core.asr_engines import ASR_ENGINE_GIGAAM_V4, required_manifest_keys
+
+        if Transcriber.prepare_models(model, asr_engine=engine):
             return True
         from ui.model_downloader import ModelDownloaderDialog
 
-        dialog = ModelDownloaderDialog(model, parent=self)
+        keys = required_manifest_keys(model, asr_engine=engine)
+        display_name = "GigaAM v4" if engine == ASR_ENGINE_GIGAAM_V4 else model
+        dialog = ModelDownloaderDialog(
+            display_name,
+            parent=self,
+            manifest_keys=keys if len(keys) > 1 else None,
+            manifest_key=keys[0] if len(keys) == 1 else None,
+        )
         dialog.start_download()
         dialog.exec()
-        return dialog.download_successful and Transcriber.prepare_models(model)
+        return dialog.download_successful and Transcriber.prepare_models(
+            model, asr_engine=engine
+        )
 
     def _asr_busy_label(self) -> str:
         """Who holds the whisper model, "" when nobody (OperationController)."""
@@ -2593,6 +2619,7 @@ class MainWindow(QMainWindow):
         perf_mode = self.perf_combo.currentData()
         n_threads = get_thread_count(perf_mode)
         enable_diarization = self.diarization_checkbox.isChecked()
+        cfg = get_config()
 
         # Downloader dialogs belong to the GUI thread.  BatchWorker only
         # transcribes already prepared models — exactly the ones the waiting
@@ -2601,7 +2628,7 @@ class MainWindow(QMainWindow):
         # alone is not asked for when no file needs it (audit 2026-11-04 W14).
         for needed in batch_models(self.batch_panel.processor.items, model):
             if not self._ensure_whisper_model(needed) or not Transcriber.prepare_models(
-                needed, enable_diarization
+                needed, enable_diarization, asr_engine=cfg.asr_engine
             ):
                 self.batch_panel.finish_batch()
                 self.status_label.setText(tr("status_cancelled"))
@@ -2623,14 +2650,29 @@ class MainWindow(QMainWindow):
             enable_diarization=enable_diarization,
             num_speakers=None,
             use_gpu=self._use_gpu,
+            asr_engine=cfg.asr_engine,
         )
 
     def _on_progress(self, percentage: int, message: str):
         """Handle progress updates with ETA calculation."""
+        from core.asr_engines import (
+            CUT_FALLBACK_WHISPER_CPP_MESSAGE,
+            GIGAAM_FALLBACK_LANG_MESSAGE,
+            GIGAAM_FALLBACK_TRANSLATE_MESSAGE,
+            GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE,
+        )
+
         if message == LANGUAGE_FALLBACK_MESSAGE:
             self._language_fell_back = True
         elif message == LANGUAGE_UNCERTAIN_MESSAGE:
             show_toast(self, tr("progress_language_uncertain"), kind="warning")
+        elif message in (
+            GIGAAM_FALLBACK_LANG_MESSAGE,
+            GIGAAM_FALLBACK_TRANSLATE_MESSAGE,
+            GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE,
+            CUT_FALLBACK_WHISPER_CPP_MESSAGE,
+        ):
+            show_toast(self, localized_progress(message), kind="warning")
         self.progress_bar.setValue(percentage)
         stage, local_fill = timeline_stage_for_progress(percentage, message)
         self.progress_timeline.set_stage(stage, local_fill)

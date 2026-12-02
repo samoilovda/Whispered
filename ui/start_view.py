@@ -632,6 +632,10 @@ class StartView(QWidget):
 
     @staticmethod
     def _model_state(key: str) -> tuple[str, bool]:
+        if get_config().asr_engine == "gigaam-v4":
+            # One fixed model: report whether its bundle is on disk.
+            _key, _label, downloaded = whisper_model_options_with_state()[0]
+            return "GigaAM v4", downloaded
         for model_key, label, downloaded in whisper_model_options_with_state():
             if model_key == key:
                 return label, downloaded

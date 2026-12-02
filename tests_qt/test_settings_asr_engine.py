@@ -1,0 +1,75 @@
+"""Real-Qt tests for ASR engine selection in SettingsDialog."""
+
+from __future__ import annotations
+
+import pytest
+
+
+@pytest.fixture
+def make_dialog(monkeypatch, tmp_path, process_events):
+    import config
+    from ui.settings_dialog import SettingsDialog
+
+    created: list[SettingsDialog] = []
+
+    def _factory(cfg: config.Config | None = None) -> SettingsDialog:
+        monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+        monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
+        active = cfg or config.Config()
+        monkeypatch.setattr(config, "_config", active)
+        dlg = SettingsDialog()
+        created.append(dlg)
+        return dlg
+
+    yield _factory
+
+    for dlg in created:
+        dlg.close()
+    process_events()
+
+
+def test_engine_combo_defaults_and_hint_present(make_dialog):
+    from core import i18n
+
+    i18n.load_locale("ru")
+    dlg = make_dialog()
+
+    assert dlg._engine_combo.currentData() == "whisper"
+    assert dlg._engine_combo.findData("gigaam-v4") >= 0
+    assert "ru/en" in dlg._engine_hint.text()
+    assert not hasattr(dlg, "_mlx_chk")
+
+
+def test_selecting_gigaam_v4_persists_to_config(make_dialog):
+    dlg = make_dialog()
+
+    idx = dlg._engine_combo.findData("gigaam-v4")
+    assert idx >= 0
+    dlg._engine_combo.setCurrentIndex(idx)
+    assert dlg._save_values() is True
+
+    assert dlg._cfg.asr_engine == "gigaam-v4"
+
+
+def test_load_values_restores_gigaam_v4(make_dialog):
+    import config
+
+    dlg = make_dialog(config.Config(asr_engine="gigaam-v4"))
+
+    assert dlg._engine_combo.currentData() == "gigaam-v4"
+
+
+def test_engine_controls_retranslate_live(make_dialog):
+    from core import i18n
+
+    i18n.load_locale("en")
+    dlg = make_dialog()
+    en_hint = dlg._engine_hint.text()
+
+    i18n.load_locale("ru")
+    dlg.retranslate()
+    ru_hint = dlg._engine_hint.text()
+
+    assert en_hint != ru_hint
+    assert "GigaAM v4" in ru_hint
+    assert "ru/en" in ru_hint

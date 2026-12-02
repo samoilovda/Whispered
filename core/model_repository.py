@@ -28,7 +28,7 @@ import hashlib
 import os
 import stat
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 import requests
 
@@ -121,6 +121,52 @@ class ModelRepository:
         self._download(entry, target, progress=progress, cancel=cancel)
         return target
 
+    def ensure_bundle(
+        self,
+        keys: Sequence[str],
+        *,
+        progress: Callable[[int, int], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> list[Path]:
+        """Ensure every manifest entry in *keys* is downloaded and verified.
+
+        Reports combined progress across all entries in the bundle.
+        """
+        entries: list[ModelEntry] = []
+        for key in keys:
+            entry = MANIFEST.get(key)
+            if entry is None:
+                raise KeyError(f"Unknown model key: {key!r}")
+            entries.append(entry)
+
+        total_bytes = sum(e.size_bytes for e in entries)
+        completed_bytes = 0
+        paths: list[Path] = []
+        progress_fn = progress or (lambda _d, _t: None)
+
+        for entry in entries:
+            base_done = completed_bytes
+
+            def _item_progress(done: int, item_total: int, *, _base: int = base_done) -> None:
+                reported_total = total_bytes if total_bytes > 0 else (_base + item_total)
+                progress_fn(_base + done, reported_total)
+
+            target = self._models_dir / entry.filename
+            if self._is_valid(target, entry):
+                paths.append(target)
+                completed_bytes += entry.size_bytes or target.stat().st_size
+                if total_bytes > 0:
+                    progress_fn(completed_bytes, total_bytes)
+                continue
+
+            path = self.ensure(entry.key, progress=_item_progress, cancel=cancel)
+            paths.append(path)
+            completed_bytes += entry.size_bytes or path.stat().st_size
+            if total_bytes > 0:
+                progress_fn(completed_bytes, total_bytes)
+
+        return paths
+
     def validate(self, key: str) -> bool:
         """Return True if the local file for *key* passes integrity checks."""
         entry = MANIFEST.get(key)
@@ -128,6 +174,10 @@ class ModelRepository:
             return False
         target = self._models_dir / entry.filename
         return self._is_valid(target, entry)
+
+    def validate_bundle(self, keys: Sequence[str]) -> bool:
+        """Return True if every entry in *keys* passes integrity checks."""
+        return bool(keys) and all(self.validate(k) for k in keys)
 
     # ── Integrity ─────────────────────────────────────────────────────────
 
@@ -177,6 +227,7 @@ class ModelRepository:
         fsync + os.replace on success.  Removes the temp file on any
         failure or cancellation.
         """
+        target.parent.mkdir(parents=True, exist_ok=True)
         temp = Path(str(target) + ".download")
         try:
             logger.info(

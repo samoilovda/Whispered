@@ -40,7 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("source", help="Zoom recording folder (or any file in it), or a single media file")
     p.add_argument("--out", help="output folder (default: <recording>/llm_package)")
-    p.add_argument("--engine", choices=("whisper", "gigaam"), default=DEFAULT_ENGINE)
+    p.add_argument("--engine", choices=("whisper", "gigaam", "gigaam-v4"), default=None)
     p.add_argument("--model", default=DEFAULT_MODEL, help="whisper model name (engine=whisper)")
     p.add_argument("--language", default="ru")
     p.add_argument("--speaker", action="append", default=[], metavar="OLD=NEW",
@@ -84,10 +84,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     from config import get_config
 
     cfg = get_config()  # read only: never saved from here
-    prompt = None if args.no_prompt or args.engine != "whisper" else whisper_prompt()
+    engine = args.engine or cfg.asr_engine or DEFAULT_ENGINE
+    prompt = None if args.no_prompt or engine != "whisper" else whisper_prompt()
     options = PipelineOptions(
-        engine=args.engine, whisper_model=args.model, language=args.language,
-        n_threads=args.threads, use_gpu=not args.cpu, initial_prompt=prompt,
+        engine=engine, whisper_model=args.model, language=args.language,
+        n_threads=args.threads, use_gpu=not args.cpu,
+        initial_prompt=prompt,
         diarize_single_file=args.diarize, num_speakers=args.num_speakers,
         speaker_names=names, silero_vad_path=cfg.silero_vad_onnx_path,
         gigaam_model_dir=cfg.gigaam_model_dir,

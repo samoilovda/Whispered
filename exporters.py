@@ -80,9 +80,13 @@ def export_json(result: TranscriptionResult, filepath: str) -> None:
     """Export transcription as JSON."""
     import json
 
+    engine = getattr(result, 'engine', '') or ''
+    model = getattr(result, 'model', '') or ''
     data = {
         'language': result.language,
         'duration': result.duration,
+        **({'engine': engine} if engine else {}),
+        **({'model': model} if model else {}),
         'text': result.full_text,
         'overlap_policy': 'preserve',
         'speaker_names': getattr(result, 'speaker_names', None) or {},
@@ -117,6 +121,12 @@ def export_md(result: TranscriptionResult, filepath: str) -> None:
         f.write(f'date: {date_str}\n')
         f.write(f'language: {result.language}\n')
         f.write(f'duration: {duration_str}\n')
+        engine = getattr(result, 'engine', '') or ''
+        model = getattr(result, 'model', '') or ''
+        if engine:
+            f.write(f'engine: {engine}\n')
+        if model:
+            f.write(f'model: {model}\n')
         f.write('---\n\n')
 
         # Full transcript body
