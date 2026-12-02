@@ -11,7 +11,10 @@
 Офлайн-приложение PyQt6 для транскрибации аудио/видео (whisper.cpp, диаризация, локальные LLM через LM Studio, YouTube-пакет). Основная платформа — macOS, Linux из исходников, Windows preview. Крутится у владельца локально; выкладка — релизы GitHub (`release.yml`, см. `docs/agents/build.md`). Режим портфеля: поддержка, только поломки.
 
 ## В работе
-- `main` = `1c69e9a` (02.12: длинные паузы ≥20 с вырезаются до Whisper, страж зацикливаний с одним повтором при temperature 0.4, отсев «Субтитры создавал…»; `core/long_pause.py`, `domain/repetition_guard.py`). На реальной записи с 5-мин паузой: было 152 одинаковых сегмента подряд, стало ≤2. Открытых PR нет. Worktree `~/Projects/worktrees/whispered-long-pause` (уже в main) можно убрать.
+- Выпуск **v0.16.0** опубликован 02.12 (тег на `a5d5504`, macOS/Windows/Linux), локальная сборка стоит в `/Applications`. Самоподписанного сертификата «Whispered Local Signing» в связке ключей нет — сборка ad-hoc, как и 0.15.
+- Тест `test_no_config_field_is_read_by_a_name_it_does_not_have` падает локально из-за старой копии в `.claude/worktrees/jolly-northcutt-b987d9` (в CI зелёный).
+- Ветка `bench/asr-2026-12` (worktree `~/Projects/worktrees/whispered-asr-bench`) — сравнение GigaAM v4 / Qwen3-ASR / Cohere Transcribe с Whisper, задача у Gemini Neon (`~/Projects/hq/reports/neon-whispered-asr-bench.md`).
+- Защита от длинных пауз (`1c69e9a`, 02.12: длинные паузы ≥20 с вырезаются до Whisper, страж зацикливаний с одним повтором при temperature 0.4, отсев «Субтитры создавал…»; `core/long_pause.py`, `domain/repetition_guard.py`). На реальной записи с 5-мин паузой: было 152 одинаковых сегмента подряд, стало ≤2. Открытых PR нет. Worktree `~/Projects/worktrees/whispered-long-pause` (уже в main) можно убрать.
 - Незакоммичено (не моё, не трогать): изменён `docs/LLM_RESEARCH.ru.md` (+27 строк), новый `docs/AUDIT_2026-10-27_FIX_PLAN.ru.md`.
 - Worktree: `.claude/worktrees/llm-package-dc0431` (ветка `stelve/llm-package-dc0431`, уже в main, чистый), `lucid-payne-a8c084` (уже в main), `jolly-northcutt-b987d9` (`fix/ci-host-dependent-tests`, +4 коммита вне main, есть неотслеживаемый `.venv`). Что с ними делать — (проверить).
 
