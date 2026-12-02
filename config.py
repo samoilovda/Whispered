@@ -87,6 +87,9 @@ class Config:
     performance_mode: str = "balanced"
     batch_vad_enabled: bool = False
     file_language_windows: bool = False
+    # Split file transcription around silence stretches >= this many seconds
+    # (0 disables splitting). Guards whisper.cpp against post-pause loops.
+    long_pause_min_seconds: float = 20.0
     # LLM package (tools/llm_package.py): local ONNX models, found in the
     # models folder or the Hugging Face cache when left empty.
     silero_vad_onnx_path: str = ""
@@ -283,6 +286,10 @@ class Config:
             warnings.append(
                 f"ui_language={self.ui_language!r} is not one of"
                 f" {sorted(_VALID_UI_LANGUAGES)}"
+            )
+        if self.long_pause_min_seconds < 0:
+            warnings.append(
+                f"long_pause_min_seconds={self.long_pause_min_seconds!r}: expected >= 0"
             )
 
         for url_field in ("lm_studio_url", "book_lm_url", "yt_openai_base_url"):

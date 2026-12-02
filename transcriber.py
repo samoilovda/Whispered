@@ -17,7 +17,15 @@ from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from utils import get_cached_gpu
 from core.base_worker import BaseWorker
 from core.logger import get_logger
+from core.long_pause import (
+    DEFAULT_MIN_PAUSE_SECONDS,
+    detect_long_pauses_wav,
+    read_wav_slice_float32,
+    speech_chunks_from_pauses,
+)
 from core.worker_registry import WorkerRegistry
+from domain.hallucination import is_credit_line
+from domain.repetition_guard import guard_repetitions
 from domain.transcription import Segment, TranscriptionResult, Word, merge_confidence  # noqa: F401 (re-exported)
 
 logger = get_logger(__name__)
@@ -245,6 +253,62 @@ def _detect_language_in_windows(model: Any, path: str) -> Optional[tuple[str, fl
     return best, confidence, len(votes) > 1 or confidence < 0.65
 
 
+# Temperature used for the single fallback retry of a detected repetition loop.
+# Verified against pywhispercpp.constants.PARAMS_SCHEMA ("temperature", "temperature_inc").
+_REPETITION_RETRY_TEMPERATURE = 0.4
+
+
+def _clamp_timestamp(value: float, duration: float) -> float:
+    """Clamp a shifted segment/word timestamp inside [0, duration] when known."""
+    value = max(0.0, value)
+    return min(value, duration) if duration > 0.0 else value
+
+
+def _raw_to_segments(
+    segments_raw: list[Any],
+    *,
+    word_timestamps: bool,
+    offset_sec: float = 0.0,
+    duration: float = 0.0,
+) -> list[Segment]:
+    """Convert raw pywhispercpp segments into domain ``Segment`` objects shifted by ``offset_sec``."""
+    if word_timestamps:
+        words: list[Word] = []
+        for s in segments_raw:
+            start = _clamp_timestamp(offset_sec + s.t0 / 100.0, duration)
+            end = max(start, _clamp_timestamp(offset_sec + s.t1 / 100.0, duration))
+            words.append(Word(start=start, end=end, text=s.text))
+        return _group_words_into_segments(words)
+
+    segments: list[Segment] = []
+    for seg in segments_raw:
+        start = _clamp_timestamp(offset_sec + seg.t0 / 100.0, duration)
+        end = max(start, _clamp_timestamp(offset_sec + seg.t1 / 100.0, duration))
+        segments.append(Segment(
+            start=start,
+            end=end,
+            text=seg.text,
+            speaker=None,
+            confidence=_confidence(getattr(seg, "probability", None)),
+        ))
+    return segments
+
+
+def _retry_decode_params(base_params: dict[str, Any]) -> dict[str, Any]:
+    """Build retry decode kwargs with temperature > 0 verified against PARAMS_SCHEMA."""
+    retry_params = dict(base_params)
+    try:
+        from pywhispercpp.constants import PARAMS_SCHEMA
+        schema_keys = set(PARAMS_SCHEMA.keys())
+    except ImportError:
+        schema_keys = set()
+    if not schema_keys or "temperature" in schema_keys:
+        retry_params["temperature"] = _REPETITION_RETRY_TEMPERATURE
+    if "temperature_inc" in schema_keys:
+        retry_params.setdefault("temperature_inc", 0.2)
+    return retry_params
+
+
 def _run_transcription_process(
     filepath: str,
     model_name: str,
@@ -259,6 +323,7 @@ def _run_transcription_process(
     use_gpu: bool = True,
     batch_vad: bool = False,
     language_windows: bool = False,
+    min_pause_seconds: float = DEFAULT_MIN_PAUSE_SECONDS,
 ):
     """Run transcription in a separate process to allow hard cancellation."""
     temp_wav_path = None
@@ -383,42 +448,140 @@ def _run_transcription_process(
         if not math.isfinite(duration) or duration <= 0.0:
             duration = 0.0
 
-        def segment_cb(seg):
-            if duration > 1.0:
-                current_time = seg.t1 / 100.0
-                # Speaker detection takes roughly half as long again as
-                # whisper itself — leave it room on the bar.
-                span = 45 if enable_diarization else 70
-                pct = min(20 + span, int(20 + span * (current_time / duration)))
-                q.put(('progress', pct, f"Transcribing... {int(current_time)}s / {int(duration)}s"))
+        # Speaker detection takes roughly half as long again as
+        # whisper itself — leave it room on the bar.
+        span = 45 if enable_diarization else 70
+        max_pct = 20
+        max_shown_sec = 0
+
+        def emit_decode_progress(current_time: float) -> None:
+            nonlocal max_pct, max_shown_sec
+            if duration <= 1.0:
+                return
+            clamped_time = max(0.0, min(current_time, duration))
+            pct = min(20 + span, int(20 + span * (clamped_time / duration)))
+            if pct < max_pct:
+                pct = max_pct
+            else:
+                max_pct = pct
+            shown_sec = max(max_shown_sec, int(clamped_time))
+            max_shown_sec = shown_sec
+            q.put(('progress', pct, f"Transcribing... {shown_sec}s / {int(duration)}s"))
+
+        # Detect long silence pauses on 16 kHz WAV so whisper.cpp never decodes
+        # minutes-long silence stretches that trigger post-pause loops.
+        pauses = (
+            detect_long_pauses_wav(audio_path, min_pause_sec=min_pause_seconds)
+            if min_pause_seconds > 0.0
+            else []
+        )
 
         # Run transcription
         q.put(('progress', 20, "Transcribing audio..."))
         # extract_probability adds whisper.cpp's per-segment confidence
         # (R6); measured: same text, no measurable slowdown.
         started = time.monotonic()
-        segments_raw = model.transcribe(
-            audio_path, new_segment_callback=segment_cb, extract_probability=True, **params,
-        )
+        segment_groups: list[list[Segment]] = []
+        if not pauses:
+            def segment_cb(seg: Any) -> None:
+                emit_decode_progress(seg.t1 / 100.0)
+
+            segments_raw = model.transcribe(
+                audio_path, new_segment_callback=segment_cb, extract_probability=True, **params,
+            )
+            segment_groups.append(
+                _raw_to_segments(
+                    segments_raw, word_timestamps=word_timestamps, offset_sec=0.0, duration=duration,
+                )
+            )
+        else:
+            chunks = speech_chunks_from_pauses(duration, pauses)
+            logger.info(
+                "Detected %d long silence pause(s) (>= %.1fs); transcribing %d speech chunk(s)",
+                len(pauses), min_pause_seconds, len(chunks),
+            )
+            for chunk_start, chunk_end in chunks:
+                audio_slice = read_wav_slice_float32(audio_path, chunk_start, chunk_end)
+                if audio_slice is None or audio_slice.size == 0:
+                    continue
+
+                def chunk_cb(seg: Any, offset: float = chunk_start) -> None:
+                    emit_decode_progress(offset + seg.t1 / 100.0)
+
+                chunk_raw = model.transcribe(
+                    audio_slice, new_segment_callback=chunk_cb, extract_probability=True, **params,
+                )
+                segment_groups.append(
+                    _raw_to_segments(
+                        chunk_raw,
+                        word_timestamps=word_timestamps,
+                        offset_sec=chunk_start,
+                        duration=duration,
+                    )
+                )
+                emit_decode_progress(chunk_end)
+
+        # Safety net against repetition loops anywhere in the recording:
+        # runs per speech chunk (so retries never bridge skipped long pauses),
+        # after all normal decoding finishes (so pywhispercpp's sticky params
+        # cannot leak retry temperature into later chunks).
+        retry_params = _retry_decode_params(params)
+
+        def _retry_loop_window(win_start: float, win_end: float) -> Optional[list[Segment]]:
+            audio_slice = read_wav_slice_float32(audio_path, win_start, win_end)
+            if audio_slice is None or audio_slice.size == 0:
+                return None
+            try:
+                retry_raw = model.transcribe(
+                    audio_slice, extract_probability=True, **retry_params,
+                )
+            except Exception as exc:
+                logger.warning("Repetition-guard retry failed: %s", exc)
+                return None
+            return _raw_to_segments(
+                retry_raw,
+                word_timestamps=word_timestamps,
+                offset_sec=win_start,
+                duration=duration,
+            )
+
+        segments = []
+        total_windows_detected = 0
+        total_windows_retried = 0
+        total_removed_repeats = 0
+        dropped_credits = 0
+
+        def _drop_credits(group: list[Segment]) -> list[Segment]:
+            # Subtitle credits ("Субтитры создавал …") are whisper's text for
+            # music and noise, never speech — same rule as recording_pipeline.
+            nonlocal dropped_credits
+            kept = [seg for seg in group if not is_credit_line(seg.text.strip())]
+            dropped_credits += len(group) - len(kept)
+            return kept
+
+        for group in segment_groups:
+            cleaned_group, group_report = guard_repetitions(
+                _drop_credits(group), retry_fn=_retry_loop_window
+            )
+            # A retry may bring credits back.
+            segments.extend(_drop_credits(cleaned_group))
+            total_windows_detected += group_report.windows_detected
+            total_windows_retried += group_report.windows_retried
+            total_removed_repeats += group_report.removed_repeats
+
+        if dropped_credits:
+            logger.info("Dropped %d subtitle-credit hallucination segment(s)", dropped_credits)
+        if total_removed_repeats > 0:
+            logger.info(
+                "Repetition guard removed %d duplicate segment(s)/loop(s) across %d window(s) (retried %d)",
+                total_removed_repeats,
+                total_windows_detected,
+                total_windows_retried,
+            )
+
         stage_seconds["decode"] = time.monotonic() - started
 
         q.put(('progress', 65 if enable_diarization else 90, "Processing results..."))
-
-        # Convert to our Segment format
-        if word_timestamps:
-            # segments_raw is word-level; regroup into phrase segments
-            words = [Word(start=s.t0 / 100.0, end=s.t1 / 100.0, text=s.text) for s in segments_raw]
-            segments = _group_words_into_segments(words)
-        else:
-            segments = []
-            for seg in segments_raw:
-                segments.append(Segment(
-                    start=seg.t0 / 100.0,
-                    end=seg.t1 / 100.0,
-                    text=seg.text,
-                    speaker=None,
-                    confidence=_confidence(getattr(seg, "probability", None)),
-                ))
 
         # Run diarization if enabled
         if enable_diarization:
@@ -476,6 +639,7 @@ def _run_transcription_process(
             stage_seconds=stage_seconds,
             peak_rss_bytes=peak_rss,
             vad_applied=bool(params.get("vad")),
+            removed_repeats=total_removed_repeats,
         )
 
         q.put(('progress', 100, "Complete!"))
@@ -539,6 +703,7 @@ class TranscriptionWorker(BaseWorker):
         *,
         batch_vad: bool = False,
         language_windows: bool = False,
+        long_pause_min_seconds: float = DEFAULT_MIN_PAUSE_SECONDS,
     ):
         super().__init__(parent)
         self.filepath = filepath
@@ -553,6 +718,7 @@ class TranscriptionWorker(BaseWorker):
         self.use_gpu = use_gpu
         self.batch_vad = batch_vad
         self.language_windows = language_windows
+        self.long_pause_min_seconds = long_pause_min_seconds
         self._process = None
 
     def _on_error(self, msg: str) -> None:
@@ -580,6 +746,7 @@ class TranscriptionWorker(BaseWorker):
                 self.use_gpu,
                 self.batch_vad,
                 self.language_windows,
+                self.long_pause_min_seconds,
             )
         )
         self._process.start()
@@ -688,6 +855,7 @@ class Transcriber:
         direct_callbacks: bool = False,
         batch_vad: Optional[bool] = None,
         language_windows: Optional[bool] = None,
+        long_pause_min_seconds: Optional[float] = None,
     ) -> Optional[TranscriptionWorker]:
         """
         Start a transcription job.
@@ -721,12 +889,15 @@ class Transcriber:
                 on_error("Model download was cancelled or failed.")
             return None
 
-        if batch_vad is None or language_windows is None:
+        if batch_vad is None or language_windows is None or long_pause_min_seconds is None:
             from config import get_config
 
             cfg = get_config()
             batch_vad = cfg.batch_vad_enabled if batch_vad is None else batch_vad
             language_windows = cfg.file_language_windows if language_windows is None else language_windows
+            long_pause_min_seconds = (
+                cfg.long_pause_min_seconds if long_pause_min_seconds is None else long_pause_min_seconds
+            )
 
         # Create new worker
         worker = TranscriptionWorker(
@@ -742,6 +913,7 @@ class Transcriber:
             use_gpu=use_gpu,
             batch_vad=batch_vad,
             language_windows=language_windows,
+            long_pause_min_seconds=long_pause_min_seconds,
         )
 
         # Connect signals

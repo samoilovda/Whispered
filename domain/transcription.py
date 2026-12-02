@@ -82,6 +82,7 @@ class TranscriptionResult:
     stage_seconds: Dict[str, float] = field(default_factory=dict)
     peak_rss_bytes: Optional[int] = None
     vad_applied: bool = False
+    removed_repeats: int = 0
 
     @property
     def full_text(self) -> str:
