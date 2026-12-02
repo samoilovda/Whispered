@@ -31,6 +31,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.16.0" date="2026-12-02">
+      <description>
+        <p>Long silences no longer make Whisper loop: pauses are skipped, repetition loops are retried once and deduplicated, and subtitle-credit lines are dropped. Adds a command-line LLM package from a Zoom folder and a Whisper vs GigaAM benchmark.</p>
+      </description>
+    </release>
     <release version="0.15.0" date="2026-10-26">
       <description>
         <p>Upload queued YouTube packages from the app, live clocks and step-by-step progress for long LLM work, and a redesigned status bar with LLM and transcription popovers.</p>
