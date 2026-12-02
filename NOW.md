@@ -11,7 +11,7 @@
 Офлайн-приложение PyQt6 для транскрибации аудио/видео (whisper.cpp, диаризация, локальные LLM через LM Studio, YouTube-пакет). Основная платформа — macOS, Linux из исходников, Windows preview. Крутится у владельца локально; выкладка — релизы GitHub (`release.yml`, см. `docs/agents/build.md`). Режим портфеля: поддержка, только поломки.
 
 ## В работе
-- `2e1c6c1` (после v0.16.0, не выпущено): MP3 и WAV не 16 кГц теперь конвертируются до поиска пауз — в 0.16.0 защита от пауз на MP3 молча не работала. Локальная сборка с исправлением стоит в `/Applications`.
+- **v0.16.1** опубликован 02.12 (`f0228fd`): MP3 и WAV не 16 кГц теперь конвертируются до поиска пауз — в 0.16.0 защита от пауз на MP3 молча не работала. Локальная сборка с исправлением стоит в `/Applications`.
 - Выпуск **v0.16.0** опубликован 02.12 (тег на `a5d5504`, macOS/Windows/Linux), локальная сборка стоит в `/Applications`. Самоподписанного сертификата «Whispered Local Signing» в связке ключей нет — сборка ad-hoc, как и 0.15.
 - Тест `test_no_config_field_is_read_by_a_name_it_does_not_have` падает локально из-за старой копии в `.claude/worktrees/jolly-northcutt-b987d9` (в CI зелёный).
 - Ветка `bench/asr-2026-12` (worktree `~/Projects/worktrees/whispered-asr-bench`) — сравнение GigaAM v4 / Qwen3-ASR / Cohere Transcribe с Whisper, задача у Gemini Neon (`~/Projects/hq/reports/neon-whispered-asr-bench.md`).
