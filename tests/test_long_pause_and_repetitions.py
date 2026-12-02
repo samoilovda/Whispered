@@ -566,3 +566,25 @@ def test_run_transcription_drops_subtitle_credit_lines(tmp_path, monkeypatch):
     result = next(msg[1] for msg in messages.queue if msg[0] == "result")
 
     assert [s.text for s in result.segments] == ["Обычная речь."]
+
+
+def test_every_non_16k_wav_input_is_converted_before_pause_detection(tmp_path):
+    # Pause detection reads only 16 kHz 16-bit WAV: an MP3 handed straight to
+    # pywhispercpp skipped it silently (2-hour MP3 with a 5-minute pause).
+    sys.modules.pop("transcriber", None)
+    from transcriber import _needs_wav_conversion
+
+    ok = tmp_path / "ok.wav"
+    _write_wav_int16(ok, np.zeros(16000, dtype=np.float32))
+    hi = tmp_path / "hi.wav"
+    with wave.open(str(hi), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(44100)
+        w.writeframes(b"\x00\x00" * 2 * 44100)
+
+    assert _needs_wav_conversion(str(tmp_path / "talk.mp3")) is True
+    assert _needs_wav_conversion(str(tmp_path / "talk.MP3")) is True
+    assert _needs_wav_conversion(str(tmp_path / "clip.m4a")) is True
+    assert _needs_wav_conversion(str(hi)) is True
+    assert _needs_wav_conversion(str(ok)) is False

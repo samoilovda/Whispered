@@ -46,6 +46,22 @@ FORMATS_NEEDING_CONVERSION = {'.m4a', '.aac', '.wma', '.opus', '.ogg', '.flac',
                                '.mp4', '.mkv', '.avi', '.mov', '.webm', '.wmv', '.flv', '.m4v'}
 
 
+def _needs_wav_conversion(path: str) -> bool:
+    """True unless ``path`` is already a 16 kHz 16-bit mono WAV.
+
+    Long-pause detection and chunk slicing read only that format; anything
+    else (MP3 included, which pywhispercpp could decode itself) goes through
+    FFmpeg first, or the pause guard silently does nothing.
+    """
+    if os.path.splitext(path)[1].lower() != ".wav":
+        return True
+    try:
+        with wave.open(path, "rb") as w:
+            return not (w.getframerate() == 16000 and w.getsampwidth() == 2 and w.getnchannels() == 1)
+    except (OSError, EOFError, wave.Error):
+        return True
+
+
 import multiprocessing as mp
 import queue
 
@@ -338,7 +354,7 @@ def _run_transcription_process(
         file_ext = os.path.splitext(filepath)[1].lower()
         audio_path = filepath
 
-        if file_ext in FORMATS_NEEDING_CONVERSION:
+        if _needs_wav_conversion(filepath):
             q.put(('progress', 5, "Converting audio format..."))
             started = time.monotonic()
             try:
