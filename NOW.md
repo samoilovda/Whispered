@@ -3,8 +3,6 @@
 
 <!-- board -->
 Состояние: зелёный — поддержка, только поломки
-Ждём:
-- Денис: незакоммиченные `LLM_RESEARCH.ru.md` и план аудита 27.10 — коммитить или выбросить
 <!-- /board -->
 
 ## Что это и где работает
@@ -18,7 +16,7 @@
 - Выпуск **v0.16.0** опубликован 02.12 (тег на `a5d5504`, macOS/Windows/Linux), локальная сборка стоит в `/Applications`. Самоподписанного сертификата «Whispered Local Signing» в связке ключей нет — сборка ad-hoc, как и 0.15.
 - Тест `test_no_config_field_is_read_by_a_name_it_does_not_have` падает локально из-за старой копии в `.claude/worktrees/jolly-northcutt-b987d9` (в CI зелёный).
 - Защита от длинных пауз (`1c69e9a`, 02.12: длинные паузы ≥20 с вырезаются до Whisper, страж зацикливаний с одним повтором при temperature 0.4, отсев «Субтитры создавал…»; `core/long_pause.py`, `domain/repetition_guard.py`). На реальной записи с 5-мин паузой: было 152 одинаковых сегмента подряд, стало ≤2. Открытых PR нет. Worktree `~/Projects/worktrees/whispered-long-pause` (уже в main) можно убрать.
-- Незакоммичено (не моё, не трогать): изменён `docs/LLM_RESEARCH.ru.md` (+27 строк), новый `docs/AUDIT_2026-10-27_FIX_PLAN.ru.md`.
+- 08.12: замер контекста Gemma 4 12B (§5.10, безопасно ~50k) закоммичен; план исправлений аудита 27.10 — в Корзине (заменён аудитом 04.11).
 - Worktree: `.claude/worktrees/llm-package-dc0431` (ветка `stelve/llm-package-dc0431`, уже в main, чистый), `lucid-payne-a8c084` (уже в main), `jolly-northcutt-b987d9` (`fix/ci-host-dependent-tests`, +4 коммита вне main, есть неотслеживаемый `.venv`). Что с ними делать — (проверить).
 
 ## Следующий шаг
