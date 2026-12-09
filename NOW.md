@@ -1,10 +1,11 @@
 # Whispered: сейчас
-Обновлено 09.12.2026 (сессия headless CLI). Правило: при старте прочти, при уходе обнови — замени устаревшее, не дописывай хвостом.
+Обновлено 10.12.2026 (сессия Cohere Transcribe 2). Правило: при старте прочти, при уходе обнови — замени устаревшее, не дописывай хвостом.
 
 <!-- board -->
 Состояние: зелёный — поддержка, только поломки
-Влит 09.12: headless CLI `python -m whispered_cli` (PR #6, CI зелёный), не выпущено
-Проверить: прогон на реальной записи с диаризацией и LLM-шагами через LM Studio
+В работе: Cohere Transcribe 2 — третий движок для EN/ES и ещё 12 языков (PR `feat/cohere-engine`)
+Влит 09.12: headless CLI `python -m whispered_cli` (PR #6), не выпущено
+Проверить: Cohere в GUI и в собранном .app; CLI с диаризацией и LLM-шагами
 <!-- /board -->
 
 ## Что это и где работает
@@ -13,6 +14,7 @@
 ## В работе
 - `feat/headless-cli`: `python -m whispered_cli` запускает общий пакетный ASR без Qt. Форматы, коды возврата и шаги LM Studio — в `docs/HEADLESS_CLI.md`. Проверено 09.12: pytest 1615 + tests_qt 764 зелёные, реальный прогон Whisper и GigaAM на коротком файле. Диаризация и LLM-шаги вживую не гонялись. Влит в main (PR #6), релиз не выпускался.
 - `79fa316` (02.12, не выпущено): **GigaAM v4 — второй движок** (Настройки → движок; по умолчанию Whisper). `core/asr_engines.py`: whisper.cpp и GigaAM v4 на onnxruntime (`istupakov/gigaam-v4-onnx`, ~950 МБ, качается по запросу). Защиты от пауз/повторов/титров общие. Live всегда на GGML Whisper. ru_long: whisper.cpp 9,34%, GigaAM v4 4,32%, в 3 раза быстрее. Локальная сборка в `/Applications`. Следующий шаг — выпуск 0.17.0 по слову владельца.
+- 10.12 **`feat/cohere-engine`** (PR, ждёт CI и слова владельца): Cohere Transcribe 2 через mlx-audio 0.6.10 — третий движок (Nano по умолчанию / 2B, clean/verbatim) для 14 своих языков; ru, перевод, нет модели, не Apple Silicon → Whisper с уведомлением. Замеры — `docs/ASR_COHERE_2026-12.ru.md` (EN/ES точнее Whisper, час за 26,5 с). Код — Codex, проверка — Claude: гейт 1633 + 770, живой CLI es / en auto / ru auto→Whisper / 57 мин. Не проверено: GUI глазами и замороженная сборка `.app` (`build.py` собирает MLX). Ловушка: без `mx.set_cache_limit` процесс растёт до 9–12 ГБ.
 - CoreML для GigaAM отклонён 02.12 (замер, M4 Pro, ru_long 14,2 мин): CPU 10,3 с (RTF 0,012); CoreML для энкодера медленнее в 2–2,5 раза (Neural Engine 19,9 с, GPU 23,6 с, ALL 26,2 с), WER тот же 4,30%; формат MLProgram на этой модели не грузится. Не возвращаться без новой версии onnxruntime или своей конвертации в CoreML.
 - MLX-Whisper отклонён 02.12 (на длинном русском 13,3% против 9,3%, +400 МБ к приложению); полная версия с MLX сохранена в ветке `feat/mlx-gigaam-engines` (`c878ed7`). Worktree `~/Projects/worktrees/whispered-engines` и `whispered-asr-bench` (бенчмарк, `bench/asr-2026-12`, не закоммичен) — убрать по слову владельца.
 - **v0.16.1** опубликован 02.12 (`f0228fd`): MP3 и WAV не 16 кГц теперь конвертируются до поиска пауз — в 0.16.0 защита от пауз на MP3 молча не работала. Локальная сборка с исправлением стоит в `/Applications`.
