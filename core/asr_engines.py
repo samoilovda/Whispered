@@ -6,7 +6,7 @@ given a 16 kHz mono ``float32`` audio slice and an explicit language, return
 the start of the slice (plus word timings when ``word_timestamps=True``).
 
 Higher-level guards (long-pause splitting, repetition-loop retry, subtitle
-credit filtering, segment coalescing, diarization) live in ``transcriber.py``
+credit filtering, segment coalescing, diarization) live in ``core.transcribe_pipeline``
 and apply identically to every engine.
 
 Offline-first: no engine in this module downloads weights from the network.
@@ -375,6 +375,7 @@ class WhisperCppEngine:
         n_threads: int = 4,
         use_gpu: bool = True,
         batch_vad: bool = False,
+        _model_path: str | None = None,
     ) -> None:
         from pywhispercpp.model import Model
 
@@ -385,7 +386,7 @@ class WhisperCppEngine:
         self._vad_kwargs: dict[str, Any] = {}
         self.vad_applied = False
         self._model = Model(
-            model_name,
+            _model_path or model_name,
             models_dir=models_dir,
             context_params={"use_gpu": use_gpu},
         )
@@ -546,6 +547,7 @@ class GigaamV4Engine:
                     self._models_dir,
                     n_threads=self._n_threads,
                     use_gpu=self._use_gpu,
+                    _model_path=str(ggml.resolve()),
                 )
                 return probe_cpp.detect_language(audio_path, language_windows=language_windows)
         except Exception as exc:  # noqa: BLE001 - fall back to script probe
@@ -613,6 +615,7 @@ def create_whisper_cpp_engine(
     n_threads: int = 4,
     use_gpu: bool = True,
     batch_vad: bool = False,
+    _model_path: str | None = None,
 ) -> ASREngine:
     return WhisperCppEngine(
         model_name=model_name,
@@ -620,6 +623,7 @@ def create_whisper_cpp_engine(
         n_threads=n_threads,
         use_gpu=use_gpu,
         batch_vad=batch_vad,
+        _model_path=_model_path,
     )
 
 
