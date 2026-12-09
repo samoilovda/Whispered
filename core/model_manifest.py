@@ -7,7 +7,7 @@ Rules:
   not to a mutable "main" branch pointer.
 - sha256 is a lowercase hex string of the full file hash.
 - size_bytes is the uncompressed file size in bytes.
-- filename is the local storage name (without directory).
+- filename is the relative path inside the models directory.
 
 Adding a new model:
 1. Download the file once, compute sha256 and size.
@@ -40,7 +40,7 @@ class ModelEntry:
     """SPDX identifier or short description of the distribution license."""
 
     filename: str
-    """Local filename to store the asset under (without directory path)."""
+    """Local path to the asset relative to the models directory."""
 
     extra: dict = field(default_factory=dict, compare=False)
     """Optional metadata (e.g. source repo, architecture)."""
@@ -333,3 +333,62 @@ def gigaam_v4_entries() -> list[ModelEntry]:
 def gigaam_v4_dir_name() -> str:
     """Subdirectory name inside ``models_dir`` for GigaAM v4 ONNX weights."""
     return "gigaam-v4-onnx"
+
+
+COHERE_DEFAULT_VARIANT = "cohere-t2-nano"
+COHERE_REPOS = {
+    COHERE_DEFAULT_VARIANT: (
+        "mlx-community/cohere-transcribe-2.0-nano-8bit",
+        "a672c2ff33b580749bd81473b4526a1a0b021e9f",
+    ),
+    "cohere-t2": (
+        "mlx-community/cohere-transcribe-2.0-8bit",
+        "062c60e1cbad7fdb2591235b569fb8ba6b709f8b",
+    ),
+}
+
+_COHERE_SHARED_FILES = {
+    "alignment_tokenizer/tokenizer.json": (1_639_617, "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587"),
+    "alignment_tokenizer/tokenizer_config.json": (269, "0c661b8af99274bf302673793b8e85ae90050d330a8be42cf121f61c64c75f68"),
+    "chat_template.jinja": (1_921, "54a355aeca36937a3152140f93316847497717c68bdcbd534ec0db154812746c"),
+    "generation_config.json": (250, "66f1c7bee7c16a0ec29b660a9c178693aa3aebc527b5b49491eae5485f947bf4"),
+    "processor_config.json": (1_187, "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773"),
+    "special_tokens_map.json": (4_086, "d385b32b139031cd70ae6d5010b6ad47803e4e5e672418a8e2a10353eddb09bf"),
+    "tokenizer.json": (1_816_684, "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"),
+    "tokenizer_config.json": (4_238, "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3"),
+}
+_COHERE_VARIANT_FILES = {
+    COHERE_DEFAULT_VARIANT: {
+        "config.json": (2_422, "1d19bb6e8606415cc7471971fc8dd9fb06793167c2205a926584f1e98a73bc59"),
+        "model.safetensors": (564_756_357, "f2f6c7d47702ff49b4b17d94f1876d92e136d6abfd74cc2364ddf0769764790f"),
+        "model.safetensors.index.json": (121_012, "dec1badb7abe7cf7402daba85a426daafcfda7ca8c437b697013c9235f35dc74"),
+    },
+    "cohere-t2": {
+        "config.json": (2_424, "9f549dacb6e740d85d5ff8900cd0fc68d8388a8265a18f78f19a1a20018370ed"),
+        "model.safetensors": (2_567_665_059, "e9b0b6e871d69f3a79567a335775d1db33cf88c5cfec6f90f2f0f2bdb43f8571"),
+        "model.safetensors.index.json": (238_569, "6b7e26740d5bca27189ccf01dd7ad9b51a1c31cc1c73ec9cc83ce7befde6cf13"),
+    },
+}
+
+
+def cohere_dir_name(variant: str) -> str:
+    """Subdirectory name inside the models directory for Cohere MLX weights."""
+    return COHERE_REPOS[variant][0].split("/")[-1]
+
+
+COHERE_BUNDLE_KEYS: dict[str, tuple[str, ...]] = {}
+for _variant, (_repo, _revision) in COHERE_REPOS.items():
+    _keys = []
+    for _filename, (_size, _sha256) in (_COHERE_SHARED_FILES | _COHERE_VARIANT_FILES[_variant]).items():
+        _key = f"{_variant}/{_filename}"
+        MANIFEST[_key] = ModelEntry(
+            key=_key,
+            url=f"https://huggingface.co/{_repo}/resolve/{_revision}/{_filename}",
+            size_bytes=_size,
+            sha256=_sha256,
+            license="Apache-2.0",
+            filename=f"{cohere_dir_name(_variant)}/{_filename}",
+            extra={"repo": _repo, "revision": _revision},
+        )
+        _keys.append(_key)
+    COHERE_BUNDLE_KEYS[_variant] = tuple(_keys)

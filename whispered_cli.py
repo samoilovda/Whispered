@@ -16,7 +16,17 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Callable
 
-from core.asr_engines import ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_WHISPER, has_local_model
+from core.asr_engines import (
+    ASR_ENGINE_COHERE,
+    ASR_ENGINE_GIGAAM_V4,
+    ASR_ENGINE_WHISPER,
+    COHERE_LANGUAGES,
+    GIGAAM_V4_MODEL_ID,
+    VALID_ASR_ENGINES,
+    cohere_preflight_notice,
+    has_local_model,
+)
+from core.model_manifest import COHERE_BUNDLE_KEYS, COHERE_DEFAULT_VARIANT
 from core.transcribe_pipeline import MissingModels, TranscriptionFailed, _build_initial_prompt, run_transcription
 from domain.cancellation import OperationCancelled, check_cancelled
 from domain.transcription import Segment, TranscriptionResult
@@ -64,9 +74,10 @@ def _parser() -> argparse.ArgumentParser:
 
     transcribe = commands.add_parser("transcribe", help="transcribe a local media file")
     transcribe.add_argument("file", type=Path, help="audio or video file")
-    transcribe.add_argument("--model", type=_model_name, help="Whisper model name (also used for GigaAM fallback)")
-    transcribe.add_argument("--language", choices=("ru", "en", "auto"), help="recognition language (default: Config)")
-    transcribe.add_argument("--engine", choices=(ASR_ENGINE_WHISPER, ASR_ENGINE_GIGAAM_V4),
+    transcribe.add_argument("--model", type=_model_name, help="Whisper model name, including for detection and fallback")
+    transcribe.add_argument("--language", choices=sorted(COHERE_LANGUAGES | {"ru", "auto"}),
+                            help="recognition language (default: Config)")
+    transcribe.add_argument("--engine", choices=(ASR_ENGINE_WHISPER, ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_COHERE),
                             help="recognition engine (default: Config)")
     transcribe.add_argument("--diarize", action="store_true", help="assign speakers offline")
     transcribe.add_argument("--speakers", type=_positive_int, help="exact speaker count, implies --diarize")
@@ -88,7 +99,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _configured_engine(cfg: Config) -> str:
-    return cfg.asr_engine if cfg.asr_engine == ASR_ENGINE_GIGAAM_V4 else ASR_ENGINE_WHISPER
+    return cfg.asr_engine if cfg.asr_engine in VALID_ASR_ENGINES else ASR_ENGINE_WHISPER
 
 
 def _module_available(name: str) -> bool:
@@ -96,22 +107,27 @@ def _module_available(name: str) -> bool:
 
 
 def _engine_dependency(engine: str) -> str:
-    return "onnxruntime" if engine == ASR_ENGINE_GIGAAM_V4 else "pywhispercpp"
+    return {ASR_ENGINE_GIGAAM_V4: "onnxruntime", ASR_ENGINE_COHERE: "mlx_audio"}.get(engine, "pywhispercpp")
 
 
 def _prepare_models(
     model: str, engine: str, directory: Path, diarize: bool, download: bool,
     progress: Progress, cancelled: Cancelled,
+    *, cohere_variant: str = COHERE_DEFAULT_VARIANT, cohere_model_dir: str = "",
 ) -> None:
     from core.asr_engines import required_manifest_keys
 
     missing = []
     keys = []
-    if not has_local_model(model, asr_engine=engine, models_dir=directory):
-        missing.append(f"{engine} model {model if engine == ASR_ENGINE_WHISPER else 'GigaAM v4'}")
-        keys = required_manifest_keys(model, asr_engine=engine)
+    if not has_local_model(
+        model, asr_engine=engine, models_dir=directory,
+        cohere_variant=cohere_variant, cohere_model_dir=cohere_model_dir,
+    ):
+        model_id = {ASR_ENGINE_COHERE: cohere_variant, ASR_ENGINE_GIGAAM_V4: GIGAAM_V4_MODEL_ID}.get(engine, model)
+        missing.append(f"{engine} model {model_id}")
+        keys = required_manifest_keys(model, asr_engine=engine, cohere_variant=cohere_variant)
         if download and not keys:
-            raise MissingModels(("missing_models", f"No download is available for Whisper model {model!r}"))
+            raise MissingModels(("missing_models", f"No download is available for {engine} model {model_id!r}"))
 
     if diarize:
         from diarizer import missing_models
@@ -155,19 +171,36 @@ def _transcribe(
     except argparse.ArgumentTypeError as exc:
         raise MissingModels(("missing_models", f"Invalid configured Whisper model: {exc}")) from exc
     engine = args.engine or _configured_engine(cfg)
+    language = args.language or cfg.default_language or "auto"
     directory = models_dir()
     diarize = args.diarize or args.speakers is not None
-    _prepare_models(model, engine, directory, diarize, args.download, progress, cancelled)
+    preparation_engine = engine
+    if engine == ASR_ENGINE_COHERE:
+        installed = has_local_model(
+            model, asr_engine=engine, models_dir=directory,
+            cohere_variant=cfg.cohere_variant, cohere_model_dir=cfg.cohere_model_dir,
+        )
+        if (cohere_preflight_notice(language, False) or cfg.cohere_variant not in COHERE_BUNDLE_KEYS
+                or not (installed or args.download)):
+            preparation_engine = ASR_ENGINE_WHISPER
+        elif language.strip().lower() == "auto":
+            _prepare_models(model, ASR_ENGINE_WHISPER, directory, False, args.download, progress, cancelled)
+    _prepare_models(
+        model, preparation_engine, directory, diarize, args.download, progress, cancelled,
+        cohere_variant=cfg.cohere_variant, cohere_model_dir=cfg.cohere_model_dir,
+    )
     return run_transcription(
         on_progress=progress, is_cancelled=cancelled, quiet=args.quiet,
         filepath=str(args.file.resolve()), model_name=model,
-        language=args.language or cfg.default_language or "auto", translate=False,
+        language=language, translate=False,
         n_threads=args.threads or get_thread_count(cfg.performance_mode),
         enable_diarization=diarize, num_speakers=args.speakers or cfg.default_num_speakers,
         initial_prompt=_build_initial_prompt(cfg.custom_vocabulary),
         batch_vad=cfg.batch_vad_enabled, language_windows=cfg.file_language_windows,
         min_pause_seconds=cfg.long_pause_min_seconds, asr_engine=engine,
         local_models_dir=str(directory),
+        cohere_variant=cfg.cohere_variant, cohere_transcript_mode=cfg.cohere_transcript_mode,
+        cohere_model_dir=cfg.cohere_model_dir,
     )
 
 
@@ -195,6 +228,16 @@ def _inventory(cfg: Config) -> dict[str, Any]:
                     "", asr_engine=ASR_ENGINE_GIGAAM_V4, models_dir=directory,
                 )},
             },
+            ASR_ENGINE_COHERE: {
+                "dependency_available": cohere_preflight_notice("auto", False) is None,
+                "models": {
+                    variant: has_local_model(
+                        "", asr_engine=ASR_ENGINE_COHERE, models_dir=directory, cohere_variant=variant,
+                        cohere_model_dir=cfg.cohere_model_dir if variant == cfg.cohere_variant else "",
+                    )
+                    for variant in COHERE_BUNDLE_KEYS
+                },
+            },
             "diarization": {
                 "dependency_available": _module_available("sherpa_onnx"),
                 "models": {key: key not in speaker_missing for key in MODEL_KEYS},
@@ -217,7 +260,9 @@ def _doctor(report: dict[str, Any], cfg: Config) -> int:
     engine = _configured_engine(cfg)
     selected = engines[engine]
     speakers = engines["diarization"]
-    model = cfg.default_model if engine == ASR_ENGINE_WHISPER else "gigaam-v4-e2e-rnnt"
+    model = {ASR_ENGINE_COHERE: cfg.cohere_variant, ASR_ENGINE_GIGAAM_V4: GIGAAM_V4_MODEL_ID}.get(
+        engine, cfg.default_model,
+    )
     if (not selected["models"].get(model)
             or (cfg.diarization_enabled and not all(speakers["models"].values()))):
         return 3

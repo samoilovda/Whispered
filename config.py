@@ -45,7 +45,9 @@ _VALID_TEXT_SCALES = frozenset({100, 125, 150, 200})
 _VALID_PERFORMANCE_MODES = frozenset({"efficiency", "balanced", "performance"})  # utils.PERFORMANCE_MODES
 _VALID_FPS = frozenset({24, 25, 30, 60})
 _VALID_UI_LANGUAGES = frozenset({"auto", "en", "ru"})
-_VALID_ASR_ENGINES = frozenset({"whisper", "gigaam-v4"})
+_VALID_ASR_ENGINES = frozenset({"whisper", "gigaam-v4", "cohere-t2"})
+_VALID_COHERE_VARIANTS = frozenset({"cohere-t2-nano", "cohere-t2"})
+_VALID_COHERE_TRANSCRIPT_MODES = frozenset({"clean", "verbatim"})
 
 
 @dataclass
@@ -83,7 +85,7 @@ class Config:
     video_drop_frame: bool = False        # DF timecode (only meaningful for 30/60 == 29.97/59.94)
 
     # Transcription defaults (used by settings dialog)
-    asr_engine: str = "whisper"          # "whisper" | "gigaam-v4"
+    asr_engine: str = "whisper"          # "whisper" | "gigaam-v4" | "cohere-t2"
     default_model: str = "large-v3-turbo-q5_0"
     default_language: str = "auto"
     performance_mode: str = "balanced"
@@ -96,6 +98,9 @@ class Config:
     # models folder or the Hugging Face cache when left empty.
     silero_vad_onnx_path: str = ""
     gigaam_model_dir: str = ""
+    cohere_variant: str = "cohere-t2-nano"
+    cohere_transcript_mode: str = "clean"
+    cohere_model_dir: str = ""
 
     # UI preferences
     # Text size in percent of the design size: 100 / 125 / 150 / 200.
@@ -293,6 +298,13 @@ class Config:
             warnings.append(
                 f"asr_engine={self.asr_engine!r} is not one of"
                 f" {sorted(_VALID_ASR_ENGINES)}"
+            )
+        if self.cohere_variant not in _VALID_COHERE_VARIANTS:
+            warnings.append(f"cohere_variant={self.cohere_variant!r} is not one of {sorted(_VALID_COHERE_VARIANTS)}")
+        if self.cohere_transcript_mode not in _VALID_COHERE_TRANSCRIPT_MODES:
+            warnings.append(
+                f"cohere_transcript_mode={self.cohere_transcript_mode!r} is not one of "
+                f"{sorted(_VALID_COHERE_TRANSCRIPT_MODES)}"
             )
         if self.long_pause_min_seconds < 0:
             warnings.append(

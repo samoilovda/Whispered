@@ -83,7 +83,7 @@ class TranscriptionResult:
     peak_rss_bytes: Optional[int] = None
     vad_applied: bool = False
     removed_repeats: int = 0
-    # Actual ASR engine backend ("whisper.cpp", "gigaam-v4") and model name.
+    # Actual ASR backend (e.g. "cohere-t2-mlx") and model or variant ID.
     engine: str = ""
     model: str = ""
 

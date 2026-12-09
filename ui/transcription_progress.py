@@ -14,7 +14,24 @@ from __future__ import annotations
 
 import re
 
+from core.asr_engines import (
+    COHERE_FALLBACK_DETECTION_MESSAGE,
+    COHERE_FALLBACK_LANG_MESSAGE,
+    COHERE_FALLBACK_MODEL_MESSAGE,
+    COHERE_FALLBACK_PLATFORM_MESSAGE,
+    COHERE_FALLBACK_RUNTIME_MESSAGE,
+    COHERE_FALLBACK_TRANSLATE_MESSAGE,
+)
 from core.i18n import tr
+
+COHERE_FALLBACK_KEYS = {
+    COHERE_FALLBACK_LANG_MESSAGE: "progress_cohere_fallback_lang",
+    COHERE_FALLBACK_TRANSLATE_MESSAGE: "progress_cohere_fallback_translate",
+    COHERE_FALLBACK_PLATFORM_MESSAGE: "progress_cohere_fallback_platform",
+    COHERE_FALLBACK_RUNTIME_MESSAGE: "progress_cohere_fallback_runtime",
+    COHERE_FALLBACK_MODEL_MESSAGE: "progress_cohere_fallback_model",
+    COHERE_FALLBACK_DETECTION_MESSAGE: "progress_cohere_fallback_detection",
+}
 
 
 def localized_progress(message: str) -> str:
@@ -22,6 +39,7 @@ def localized_progress(message: str) -> str:
     exact = {
         "Converting audio format...": "progress_converting",
         "Loading model (downloading if needed)...": "progress_loading_model",
+        "Loading model...": "progress_loading_local_model",
         "Preparing transcription...": "progress_preparing",
         "Detecting language...": "progress_detecting_language",
         "Transcribing audio...": "progress_transcribing",
@@ -40,6 +58,7 @@ def localized_progress(message: str) -> str:
         "GigaAM v4 does not support translation, falling back to Whisper": "progress_gigaam_fallback_translate",
         "GigaAM v4 unavailable, falling back to Whisper": "progress_gigaam_fallback_unavailable",
         "Word timestamps unavailable for this engine, using whisper.cpp": "progress_cut_fallback_whisper_cpp",
+        **COHERE_FALLBACK_KEYS,
     }
     if message in exact:
         return tr(exact[message])

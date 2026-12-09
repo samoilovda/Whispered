@@ -22,7 +22,7 @@ from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut, QDragEnterEve
 
 from ui.toast import show_toast
 from ui.icons import IconColors, get_icon
-from ui.option_labels import recipe_label
+from ui.option_labels import cohere_variant_options, recipe_label
 from ui.library_view import LibraryView
 from ui.record_view import RecordView
 from ui.workspace_shell import WorkspaceShell
@@ -94,6 +94,7 @@ from video_edit import mark_pauses
 from video_cut import assemble_draft
 from core.live.runtime import LiveRuntime
 from ui.transcription_progress import (
+    COHERE_FALLBACK_KEYS,
     format_eta,
     localized_progress,
     timeline_stage_for_progress,
@@ -2495,7 +2496,7 @@ class MainWindow(QMainWindow):
 
         # The model comes first: declining its download must leave the open
         # record exactly as it was.
-        if not self._ensure_whisper_model(model):
+        if not self._ensure_file_asr_models([(model, get_config().asr_engine, language, translate)]):
             self.status_label.setText(tr("status_cancelled"))
             return
 
@@ -2565,7 +2566,7 @@ class MainWindow(QMainWindow):
         Single-file, batch and recipe runs share this one path: the
         downloader dialog lives on the GUI thread, the workers only see
         already prepared models. The model checked is the one the selected
-        ``Config.asr_engine`` needs (GigaAM v4 bundle or GGML Whisper).
+        ``Config.asr_engine`` needs.
         """
         return self._ensure_asr_model(model, get_config().asr_engine)
 
@@ -2579,14 +2580,19 @@ class MainWindow(QMainWindow):
         return self._ensure_asr_model(model, ASR_ENGINE_WHISPER)
 
     def _ensure_asr_model(self, model: str, engine: str) -> bool:
-        from core.asr_engines import ASR_ENGINE_GIGAAM_V4, required_manifest_keys
+        from core.asr_engines import ASR_ENGINE_COHERE, ASR_ENGINE_GIGAAM_V4, required_manifest_keys
 
         if Transcriber.prepare_models(model, asr_engine=engine):
             return True
         from ui.model_downloader import ModelDownloaderDialog
 
-        keys = required_manifest_keys(model, asr_engine=engine)
+        variant = get_config().cohere_variant
+        keys = required_manifest_keys(model, asr_engine=engine, cohere_variant=variant)
         display_name = "GigaAM v4" if engine == ASR_ENGINE_GIGAAM_V4 else model
+        if engine == ASR_ENGINE_COHERE:
+            if not keys:
+                return False
+            display_name = dict(cohere_variant_options())[variant]
         dialog = ModelDownloaderDialog(
             display_name,
             parent=self,
@@ -2598,6 +2604,45 @@ class MainWindow(QMainWindow):
         return dialog.download_successful and Transcriber.prepare_models(
             model, asr_engine=engine
         )
+
+    def _ensure_file_asr_models(self, requests: list[tuple[str, str, str, bool]]) -> bool:
+        """Prepare the models used by single-file and queued launches."""
+        from core.asr_engines import (
+            ASR_ENGINE_COHERE, ASR_ENGINE_WHISPER, cohere_preflight_notice, required_manifest_keys,
+        )
+
+        cfg = get_config()
+        cohere_ready = None
+        prepared: set[tuple[str, str]] = set()
+        for model, engine, language, translate in requests:
+            if engine == ASR_ENGINE_COHERE:
+                compatible = cohere_preflight_notice(language, translate) is None
+                if compatible and cohere_ready is None:
+                    cohere_ready = Transcriber.prepare_models(model, asr_engine=engine)
+                    if not cohere_ready and required_manifest_keys(
+                        model, asr_engine=engine, cohere_variant=cfg.cohere_variant,
+                    ):
+                        label = dict(cohere_variant_options())[cfg.cohere_variant]
+                        answer = QMessageBox.question(
+                            self, tr("settings_asr_engine_cohere"), tr("download_cohere_offer", model=label),
+                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                            QMessageBox.StandardButton.No,
+                        )
+                        if answer == QMessageBox.StandardButton.Yes:
+                            if not self._ensure_asr_model(model, engine):
+                                return False
+                            cohere_ready = True
+                if cohere_ready and compatible and (language or "auto").strip().lower() != "auto":
+                    continue
+                engine = ASR_ENGINE_WHISPER
+            if (model, engine) in prepared:
+                continue
+            ensure = (self._ensure_whisper_model(model) if engine == cfg.asr_engine
+                      else self._ensure_asr_model(model, engine))
+            if not ensure:
+                return False
+            prepared.add((model, engine))
+        return True
 
     def _asr_busy_label(self) -> str:
         """Who holds the whisper model, "" when nobody (OperationController)."""
@@ -2626,13 +2671,21 @@ class MainWindow(QMainWindow):
         # files use (UX-14: each keeps the settings it was queued with; a
         # file without a snapshot takes the controls'). The controls' model
         # alone is not asked for when no file needs it (audit 2026-11-04 W14).
-        for needed in batch_models(self.batch_panel.processor.items, model):
-            if not self._ensure_whisper_model(needed) or not Transcriber.prepare_models(
-                needed, enable_diarization, asr_engine=cfg.asr_engine
-            ):
-                self.batch_panel.finish_batch()
-                self.status_label.setText(tr("status_cancelled"))
-                return
+        items = self.batch_panel.processor.items
+        requests = [
+            (own.get("model_name", model), own.get("asr_engine") or cfg.asr_engine,
+             own.get("language", language), own.get("translate", translate))
+            for item in items if item.status.value in ("pending", "error", "cancelled")
+            for own in [item.transcription or {}]
+        ]
+        from core.asr_engines import ASR_ENGINE_COHERE
+
+        if not any(engine == ASR_ENGINE_COHERE for _, engine, _, _ in requests):
+            requests = [(name, cfg.asr_engine, language, translate) for name in batch_models(items, model)]
+        if not self._ensure_file_asr_models(requests):
+            self.batch_panel.finish_batch()
+            self.status_label.setText(tr("status_cancelled"))
+            return
 
         self.status_label.setText(tr("status_batch_starting"))
         self.status_bar.set_operation(
@@ -2666,7 +2719,7 @@ class MainWindow(QMainWindow):
             self._language_fell_back = True
         elif message == LANGUAGE_UNCERTAIN_MESSAGE:
             show_toast(self, tr("progress_language_uncertain"), kind="warning")
-        elif message in (
+        elif message in COHERE_FALLBACK_KEYS or message in (
             GIGAAM_FALLBACK_LANG_MESSAGE,
             GIGAAM_FALLBACK_TRANSLATE_MESSAGE,
             GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE,

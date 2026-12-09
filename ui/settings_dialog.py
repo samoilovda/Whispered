@@ -140,6 +140,7 @@ class SettingsDialog(QDialog):
                     label.setText(tr(key))
             for apply_combo in self._i18n_combos:
                 apply_combo()
+            self._refresh_cohere_options()
             for i in range(self._categories.count()):
                 self._categories.item(i).setText(tr(self._category_keys[i]))
             self._refresh_yt_status()
@@ -463,19 +464,37 @@ class SettingsDialog(QDialog):
         if folder:
             self._source_folder_edit.setText(folder)
 
+    def _refresh_cohere_options(self) -> None:
+        from PyQt6.QtGui import QStandardItemModel
+
+        from core.asr_engines import ASR_ENGINE_COHERE, cohere_platform_supported
+
+        supported = cohere_platform_supported()
+        selected = self._engine_combo.currentData() == ASR_ENGINE_COHERE
+        combo_model = self._engine_combo.model()
+        if isinstance(combo_model, QStandardItemModel):
+            item = combo_model.item(self._engine_combo.findData(ASR_ENGINE_COHERE))
+            if item is not None:
+                item.setEnabled(supported)
+                item.setText(tr("settings_asr_engine_cohere" if supported else "settings_cohere_unavailable"))
+        for combo in (self._cohere_variant_combo, self._cohere_mode_combo):
+            self._transcription_form.setRowVisible(combo, selected)
+            combo.setEnabled(supported)
+
     def _build_transcription_tab(self) -> QWidget:
-        from core.asr_engines import ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_WHISPER
+        from core.asr_engines import ASR_ENGINE_COHERE, ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_WHISPER
+        from ui.option_labels import cohere_variant_options
 
         tab = QWidget()
         layout = QFormLayout(tab)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        # ASR engine (Whisper / GigaAM v4)
         self._engine_combo = QComboBox()
         self._combo_items(self._engine_combo, [
             ("settings_asr_engine_whisper", ASR_ENGINE_WHISPER),
             ("settings_asr_engine_gigaam_v4", ASR_ENGINE_GIGAAM_V4),
+            ("settings_asr_engine_cohere", ASR_ENGINE_COHERE),
         ])
         self._row(layout, "settings_asr_engine", self._engine_combo)
 
@@ -485,6 +504,19 @@ class SettingsDialog(QDialog):
         self._engine_hint.setProperty("size", "small")
         self._engine_hint.setWordWrap(True)
         layout.addRow(self._engine_hint)
+
+        self._cohere_variant_combo = QComboBox()
+        self._combo_from(self._cohere_variant_combo, lambda: [(label, key) for key, label in cohere_variant_options()])
+        self._row(layout, "settings_cohere_variant", self._cohere_variant_combo)
+        self._cohere_mode_combo = QComboBox()
+        self._combo_items(self._cohere_mode_combo, [
+            ("settings_cohere_mode_clean", "clean"),
+            ("settings_cohere_mode_verbatim", "verbatim"),
+        ])
+        self._row(layout, "settings_cohere_mode", self._cohere_mode_combo)
+        self._transcription_form = layout
+        self._engine_combo.currentIndexChanged.connect(self._refresh_cohere_options)
+        self._refresh_cohere_options()
 
         # Default model
         self._model_combo = QComboBox()
@@ -790,6 +822,10 @@ class SettingsDialog(QDialog):
         # Transcription
         idx = self._engine_combo.findData(cfg.asr_engine)
         self._engine_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        idx = self._cohere_variant_combo.findData(cfg.cohere_variant)
+        self._cohere_variant_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        idx = self._cohere_mode_combo.findData(cfg.cohere_transcript_mode)
+        self._cohere_mode_combo.setCurrentIndex(idx if idx >= 0 else 0)
         idx = self._model_combo.findData(cfg.default_model)
         self._model_combo.setCurrentIndex(idx if idx >= 0 else 0)
         idx = self._lang_combo.findData(cfg.default_language)
@@ -867,6 +903,8 @@ class SettingsDialog(QDialog):
 
         # Transcription
         cfg.asr_engine = self._engine_combo.currentData() or "whisper"
+        cfg.cohere_variant = self._cohere_variant_combo.currentData() or "cohere-t2-nano"
+        cfg.cohere_transcript_mode = self._cohere_mode_combo.currentData() or "clean"
         cfg.default_model = self._model_combo.currentData() or "large-v3-turbo"
         cfg.default_language = self._lang_combo.currentData() or "auto"
         cfg.performance_mode = self._perf_combo.currentData() or "balanced"

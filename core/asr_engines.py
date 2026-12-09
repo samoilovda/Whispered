@@ -1,6 +1,6 @@
-"""Unified Qt-free ASR engine contract and backends (whisper.cpp, GigaAM v4).
+"""Qt-free file ASR backends for whisper.cpp, GigaAM v4 and Cohere Transcribe 2.
 
-Both file-transcription engines implement :class:`ASREngine`:
+Each file-transcription engine implements :class:`ASREngine`:
 given a 16 kHz mono ``float32`` audio slice and an explicit language, return
 :class:`domain.transcription.Segment` objects with timestamps in seconds from
 the start of the slice (plus word timings when ``word_timestamps=True``).
@@ -16,9 +16,12 @@ explicit user action).
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import os
+import platform
 import re
+import sys
 import wave
 from dataclasses import replace
 from pathlib import Path
@@ -26,9 +29,12 @@ from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
 from core.logger import get_logger
 from core.model_manifest import (
+    COHERE_BUNDLE_KEYS,
+    COHERE_DEFAULT_VARIANT,
     GIGAAM_V4_BUNDLE_KEYS,
     MANIFEST,
     VAD_MODEL_KEY,
+    cohere_dir_name,
     gigaam_v4_dir_name,
     whisper_entry,
 )
@@ -41,14 +47,18 @@ SAMPLE_RATE = 16_000
 # User-facing engine settings (Config.asr_engine)
 ASR_ENGINE_WHISPER = "whisper"
 ASR_ENGINE_GIGAAM_V4 = "gigaam-v4"
-VALID_ASR_ENGINES = frozenset({ASR_ENGINE_WHISPER, ASR_ENGINE_GIGAAM_V4})
+ASR_ENGINE_COHERE = "cohere-t2"
+VALID_ASR_ENGINES = frozenset({ASR_ENGINE_WHISPER, ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_COHERE})
 
 # Concrete runtime backend identifiers stored on TranscriptionResult.engine
 BACKEND_WHISPER_CPP = "whisper.cpp"
 BACKEND_GIGAAM_V4 = "gigaam-v4"
+BACKEND_COHERE_MLX = "cohere-t2-mlx"
 
 GIGAAM_V4_MODEL_ID = "gigaam-v4-e2e-rnnt"
 GIGAAM_V4_LANGUAGES = frozenset({"ru", "en"})
+COHERE_LANGUAGES = frozenset({"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"})
+COHERE_MLX_CACHE_LIMIT = 512 * 1024 * 1024
 
 REPETITION_RETRY_TEMPERATURE = 0.4
 
@@ -60,6 +70,12 @@ _PHRASE_MAX_WORDS = 14
 GIGAAM_FALLBACK_LANG_MESSAGE = "GigaAM v4 supports only ru/en, falling back to Whisper"
 GIGAAM_FALLBACK_TRANSLATE_MESSAGE = "GigaAM v4 does not support translation, falling back to Whisper"
 GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE = "GigaAM v4 unavailable, falling back to Whisper"
+COHERE_FALLBACK_LANG_MESSAGE = "Cohere Transcribe 2 does not support this language, falling back to Whisper"
+COHERE_FALLBACK_TRANSLATE_MESSAGE = "Cohere Transcribe 2 does not support translation, falling back to Whisper"
+COHERE_FALLBACK_PLATFORM_MESSAGE = "Cohere Transcribe 2 requires Apple Silicon macOS, falling back to Whisper"
+COHERE_FALLBACK_RUNTIME_MESSAGE = "Cohere Transcribe 2 MLX runtime unavailable, falling back to Whisper"
+COHERE_FALLBACK_MODEL_MESSAGE = "Cohere Transcribe 2 model unavailable, falling back to Whisper"
+COHERE_FALLBACK_DETECTION_MESSAGE = "Could not detect a language for Cohere Transcribe 2, falling back to Whisper"
 CUT_FALLBACK_WHISPER_CPP_MESSAGE = "Word timestamps unavailable for this engine, using whisper.cpp"
 
 
@@ -105,15 +121,47 @@ class ASREngine(Protocol):
 # ---------------------------------------------------------------------------
 
 
+def cohere_platform_supported() -> bool:
+    """MLX file transcription requires an arm64 Python on macOS."""
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+def cohere_preflight_notice(language: str, translate: bool) -> str | None:
+    """Check for a known fallback without importing or initializing MLX."""
+    if translate:
+        return COHERE_FALLBACK_TRANSLATE_MESSAGE
+    lang_norm = (language or "auto").strip().lower()
+    if lang_norm != "auto" and lang_norm not in COHERE_LANGUAGES:
+        return COHERE_FALLBACK_LANG_MESSAGE
+    if not cohere_platform_supported():
+        return COHERE_FALLBACK_PLATFORM_MESSAGE
+    if any(name not in sys.modules and importlib.util.find_spec(name) is None for name in ("mlx", "mlx_audio")):
+        return COHERE_FALLBACK_RUNTIME_MESSAGE
+    return None
+
+
+def _cohere_runtime() -> tuple[Any, Any]:
+    """Import Cohere's runtime only in the inference process."""
+    try:
+        import mlx.core as mx
+        from mlx_audio.stt import load
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise RuntimeError("Cohere Transcribe 2 requires mlx-audio>=0.6.10 and mlx>=0.32.4") from exc
+    return mx, load
+
+
 def select_backend(
     asr_engine: str,
     *,
     language: str = "auto",
     translate: bool = False,
     word_timestamps: bool = False,
+    models_dir: str | Path | None = None,
+    cohere_variant: str = COHERE_DEFAULT_VARIANT,
+    cohere_model_dir: str = "",
 ) -> tuple[str, list[str]]:
     """Choose the concrete backend and any user-facing fallback notices."""
-    del word_timestamps  # GigaAM v4 supports word timestamps.
+    del word_timestamps  # All backends support word timestamps.
     notices: list[str] = []
     whisper_backend = BACKEND_WHISPER_CPP
 
@@ -127,6 +175,19 @@ def select_backend(
             return whisper_backend, notices
         return BACKEND_GIGAAM_V4, notices
 
+    if asr_engine == ASR_ENGINE_COHERE:
+        notice = cohere_preflight_notice(language, translate)
+        if notice:
+            return whisper_backend, [notice]
+        if find_cohere_mlx(cohere_model_dir, models_dir, variant=cohere_variant) is None:
+            return whisper_backend, [COHERE_FALLBACK_MODEL_MESSAGE]
+        try:
+            _cohere_runtime()
+        except RuntimeError as exc:
+            logger.warning("%s: %s", exc, exc.__cause__)
+            return whisper_backend, [COHERE_FALLBACK_RUNTIME_MESSAGE]
+        return BACKEND_COHERE_MLX, notices
+
     return whisper_backend, notices
 
 
@@ -139,10 +200,13 @@ def required_manifest_keys(
     model_name: str,
     *,
     asr_engine: str = ASR_ENGINE_WHISPER,
+    cohere_variant: str = COHERE_DEFAULT_VARIANT,
 ) -> list[str]:
     """Manifest keys required locally for the selected engine + model."""
     if asr_engine == ASR_ENGINE_GIGAAM_V4:
         return list(GIGAAM_V4_BUNDLE_KEYS)
+    if asr_engine == ASR_ENGINE_COHERE:
+        return list(COHERE_BUNDLE_KEYS.get(cohere_variant, ()))
     entry = whisper_entry(model_name)
     return [entry.key] if entry is not None else []
 
@@ -152,16 +216,45 @@ def has_local_model(
     *,
     asr_engine: str = ASR_ENGINE_WHISPER,
     models_dir: str | Path | None = None,
+    cohere_variant: str = COHERE_DEFAULT_VARIANT,
+    cohere_model_dir: str = "",
 ) -> bool:
     """Cheap existence check for the active engine's model files on disk."""
-    from core.onnx_speech import find_gigaam_v4
     from core.paths import models_dir as _models_dir_fn
 
+    if asr_engine == ASR_ENGINE_COHERE:
+        return find_cohere_mlx(cohere_model_dir, models_dir, variant=cohere_variant) is not None
     base = Path(models_dir) if models_dir is not None else _models_dir_fn()
     if asr_engine == ASR_ENGINE_GIGAAM_V4:
+        from core.onnx_speech import find_gigaam_v4
+
         return find_gigaam_v4(models_dir=base) is not None
     ggml = base / f"ggml-{model_name}.bin"
     return ggml.is_file() and ggml.stat().st_size > 0
+
+
+def find_cohere_mlx(
+    explicit: str = "", models_dir: str | Path | None = None, *, variant: str = COHERE_DEFAULT_VARIANT,
+) -> Path | None:
+    """Find a complete local Cohere bundle by size without hashing its weights."""
+    from core.paths import models_dir as default_models_dir
+
+    keys = COHERE_BUNDLE_KEYS.get(variant)
+    if not keys:
+        return None
+    dirname = cohere_dir_name(variant)
+    base = Path(models_dir) if models_dir is not None else default_models_dir()
+    candidates = [Path(explicit).expanduser()] if explicit else []
+    candidates.append(base / dirname)
+    entries = [MANIFEST[key] for key in keys]
+    for candidate in candidates:
+        try:
+            files = [(candidate / Path(entry.filename).relative_to(dirname), entry.size_bytes) for entry in entries]
+            if all(path.is_file() and path.stat().st_size == size for path, size in files):
+                return candidate.resolve()
+        except OSError as exc:
+            logger.debug("Could not inspect Cohere model at %s: %s", candidate, exc)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +699,100 @@ class GigaamV4Engine:
 # ---------------------------------------------------------------------------
 # Factory functions (mockable in tests)
 # ---------------------------------------------------------------------------
+
+
+class CohereMlxEngine:
+    """Cohere Transcribe 2 with local weights and built-in quiet-point chunking."""
+
+    name = BACKEND_COHERE_MLX
+    # Quiet-point chunking places boundaries without marking or removing non-speech.
+    vad_applied = False
+
+    def __init__(
+        self,
+        models_dir: str,
+        *,
+        variant: str = COHERE_DEFAULT_VARIANT,
+        transcript_mode: str = "clean",
+        cohere_model_dir: str = "",
+        fallback_whisper_model: str = "large-v3-turbo",
+        n_threads: int = 4,
+        use_gpu: bool = True,
+    ) -> None:
+        if not cohere_platform_supported():
+            raise RuntimeError("Cohere Transcribe 2 requires Apple Silicon macOS")
+        if transcript_mode not in ("clean", "verbatim"):
+            raise ValueError(f"Unknown Cohere transcript mode: {transcript_mode!r}")
+        model_dir = find_cohere_mlx(cohere_model_dir, models_dir, variant=variant)
+        if model_dir is None:
+            raise FileNotFoundError(f"Local Cohere Transcribe 2 bundle unavailable: {variant}")
+        self.model_id = variant
+        self._transcript_mode = transcript_mode
+        self._models_dir = models_dir
+        self._fallback_whisper_model = fallback_whisper_model
+        self._n_threads = n_threads
+        self._use_gpu = use_gpu
+        mx, load = _cohere_runtime()
+        mx.set_cache_limit(COHERE_MLX_CACHE_LIMIT)
+        # A Path bypasses mlx-audio's repo lookup. Select the local architecture
+        # explicitly, including for bundles kept at a custom path.
+        self._model = load(model_dir, model_type="cohere_asr_v2")
+
+    def detect_language(
+        self, audio_path: str, *, language_windows: bool = False
+    ) -> tuple[str, float, bool]:
+        """Use Whisper's local language detector, including window voting."""
+        ggml = Path(self._models_dir) / f"ggml-{self._fallback_whisper_model}.bin"
+        if not ggml.is_file() or ggml.stat().st_size == 0:
+            raise FileNotFoundError(f"Whisper language detection needs {ggml}")
+        probe = WhisperCppEngine(
+            self._fallback_whisper_model, self._models_dir, n_threads=self._n_threads,
+            use_gpu=self._use_gpu, _model_path=str(ggml.resolve()),
+        )
+        return probe.detect_language(audio_path, language_windows=language_windows)
+
+    def transcribe_slice(
+        self,
+        samples: Any,
+        *,
+        language: str,
+        translate: bool = False,
+        initial_prompt: Optional[str] = None,
+        word_timestamps: bool = False,
+        retry_temperature: Optional[float] = None,
+        on_segment_end: Optional[Callable[[float], None]] = None,
+        audio_path: Optional[str] = None,
+    ) -> list[Segment]:
+        """Decode with explicit language and phrase timings from the aligned words.
+
+        The batch guard skips re-decode for Cohere because generation is greedy.
+        """
+        del word_timestamps, retry_temperature, audio_path  # Keep timings even in normal file mode.
+        language = language.strip().lower()
+        if translate or language not in COHERE_LANGUAGES:
+            raise ValueError(f"Cohere Transcribe 2 cannot run this task for language {language!r}")
+        if initial_prompt:
+            logger.debug("Cohere Transcribe 2 ignores the initial prompt")
+        if len(samples) == 0:
+            return []
+        duration = len(samples) / SAMPLE_RATE
+        result = self._model.generate(
+            samples, language=language, transcript_mode=self._transcript_mode, word_timestamps=True,
+        )
+        segments: list[Segment] = []
+        separator = "" if language in {"ja", "zh"} else " "
+        for chunk in result.segments:
+            words = [
+                Word(start=word["start"], end=word["end"], text=separator + word["word"].strip())
+                for word in chunk.get("words", ()) if word["word"].strip()
+            ]
+            if words:
+                segments.extend(group_words_into_segments(words))
+            elif chunk["text"].strip():
+                segments.append(Segment(start=chunk["start"], end=chunk["end"], text=chunk["text"].strip()))
+            if on_segment_end is not None:
+                on_segment_end(clamp_timestamp(chunk["end"], duration))
+        return shift_segments(segments, duration=duration)
 
 
 def create_whisper_cpp_engine(

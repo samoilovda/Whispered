@@ -25,7 +25,7 @@ from ui.theme import px
 class DownloadWorker(BaseWorker):
     """Worker thread for downloading files with progress tracking."""
 
-    progress = pyqtSignal(int, int)  # (bytes_read, total_bytes)
+    progress = pyqtSignal("qint64", "qint64")  # (bytes_read, total_bytes), including bundles over 2 GiB
     finished = pyqtSignal(bool, str) # (success, error_or_path)
 
     def _disconnect_business_signals(self) -> None:

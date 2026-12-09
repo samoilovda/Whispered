@@ -66,6 +66,13 @@ def whisper_model_options() -> list[tuple[str, str]]:
     return [(key, whisper_model_label(key)) for key, _ in WHISPER_MODELS]
 
 
+def cohere_variant_options() -> list[tuple[str, str]]:
+    return [
+        ("cohere-t2-nano", tr("settings_cohere_nano")),
+        ("cohere-t2", tr("settings_cohere_2b")),
+    ]
+
+
 def whisper_model_options_with_state(asr_engine: str | None = None) -> list[tuple[str, str, bool]]:
     """(key, label, downloaded) for each whisper model (B10,
     docs/IMPROVEMENT_PLAN_2026-08.ru.md).
@@ -86,7 +93,7 @@ def whisper_model_options_with_state(asr_engine: str | None = None) -> list[tupl
     """
     from pathlib import Path
 
-    from core.asr_engines import ASR_ENGINE_GIGAAM_V4, has_local_model
+    from core.asr_engines import ASR_ENGINE_COHERE, ASR_ENGINE_GIGAAM_V4, has_local_model
     from core.model_manifest import whisper_entry
     from utils import get_models_dir
 
@@ -98,6 +105,15 @@ def whisper_model_options_with_state(asr_engine: str | None = None) -> list[tupl
     if asr_engine == ASR_ENGINE_GIGAAM_V4:
         gigaam_ready = has_local_model("", asr_engine=asr_engine, models_dir=models_dir)
         return [(key, whisper_model_label(key), gigaam_ready) for key, _ in WHISPER_MODELS]
+    if asr_engine == ASR_ENGINE_COHERE:
+        from config import get_config
+
+        cfg = get_config()
+        ready = has_local_model(
+            "", asr_engine=asr_engine, models_dir=models_dir,
+            cohere_variant=cfg.cohere_variant, cohere_model_dir=cfg.cohere_model_dir,
+        )
+        return [(key, whisper_model_label(key), ready) for key, _ in WHISPER_MODELS]
     result = []
     for key, _ in WHISPER_MODELS:
         label = whisper_model_label(key)
@@ -122,6 +138,12 @@ def model_state_suffix(downloaded: bool, asr_engine: str | None = None) -> str:
         asr_engine = get_config().asr_engine
     if asr_engine == "gigaam-v4":
         return tr("model_state_gigaam_downloaded" if downloaded else "model_state_gigaam_not_downloaded")
+    if asr_engine == "cohere-t2":
+        from core.asr_engines import cohere_preflight_notice
+
+        if cohere_preflight_notice("auto", False):
+            return tr("model_state_cohere_unavailable")
+        return tr("model_state_cohere_downloaded" if downloaded else "model_state_cohere_not_downloaded")
     return tr("model_state_downloaded" if downloaded else "model_state_not_downloaded")
 
 

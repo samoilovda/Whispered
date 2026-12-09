@@ -18,9 +18,15 @@ from typing import Any, Callable, Optional
 
 from core import asr_engines
 from core.asr_engines import (
+    ASR_ENGINE_COHERE,
     ASR_ENGINE_WHISPER,
+    BACKEND_COHERE_MLX,
     BACKEND_GIGAAM_V4,
     BACKEND_WHISPER_CPP,
+    COHERE_FALLBACK_DETECTION_MESSAGE,
+    COHERE_FALLBACK_LANG_MESSAGE,
+    COHERE_FALLBACK_MODEL_MESSAGE,
+    COHERE_LANGUAGES,
     CUT_FALLBACK_WHISPER_CPP_MESSAGE,
     GIGAAM_FALLBACK_LANG_MESSAGE,
     GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -36,6 +42,7 @@ from core.audio_convert import (
     wav_duration_seconds,
 )
 from core.logger import get_logger
+from core.model_manifest import COHERE_DEFAULT_VARIANT
 from domain.cancellation import check_cancelled
 from domain.hallucination import is_credit_line
 from domain.repetition_guard import guard_repetitions
@@ -178,6 +185,9 @@ def _run_transcription_process(
     asr_engine: str = ASR_ENGINE_WHISPER,
     *,
     local_models_dir: Optional[str] = None,
+    cohere_variant: str = COHERE_DEFAULT_VARIANT,
+    cohere_transcript_mode: str = "clean",
+    cohere_model_dir: str = "",
 ) -> None:
     """Run transcription in a separate process to allow hard cancellation."""
     temp_wav_path = None
@@ -221,21 +231,44 @@ def _run_transcription_process(
                 return
             stage_seconds["conversion"] = time.monotonic() - started
 
-        loading = "Loading model (downloading if needed)..." if local_models_dir is None else "Loading model..."
+        local_only = local_models_dir is not None or asr_engine == ASR_ENGINE_COHERE
+        loading = "Loading model..." if local_only else "Loading model (downloading if needed)..."
         q.put(('progress', 10, loading))
 
         from utils import get_models_dir
         models_dir = local_models_dir if local_models_dir is not None else get_models_dir()
+        if asr_engine == ASR_ENGINE_COHERE:
+            language = (language or "auto").strip().lower()
 
         requested_backend, notices = asr_engines.select_backend(
             asr_engine,
             language=language,
             translate=translate,
             word_timestamps=word_timestamps,
+            models_dir=models_dir,
+            cohere_variant=cohere_variant,
+            cohere_model_dir=cohere_model_dir,
         )
         for notice in notices:
             logger.info("ASR engine fallback: %s", notice)
             q.put(('progress', 10, notice))
+
+        def _load_cohere(progress: int) -> Optional[asr_engines.ASREngine]:
+            started = time.monotonic()
+            try:
+                cohere = asr_engines.CohereMlxEngine(
+                    models_dir, variant=cohere_variant, transcript_mode=cohere_transcript_mode,
+                    cohere_model_dir=cohere_model_dir, fallback_whisper_model=model_name,
+                    n_threads=n_threads, use_gpu=use_gpu,
+                )
+            except Exception as exc:
+                logger.warning("Cohere model failed to load, falling back to Whisper: %s", exc)
+                q.put(('progress', progress, COHERE_FALLBACK_MODEL_MESSAGE))
+                return None
+            finally:
+                stage_seconds["model_load"] = stage_seconds.get("model_load", 0.0) + time.monotonic() - started
+            logger.info("Loaded ASR engine: %s (model=%s)", cohere.name, cohere.model_id)
+            return cohere
 
         def _load_backend(target_backend: str) -> Optional[asr_engines.ASREngine]:
             load_started = time.monotonic()
@@ -259,10 +292,13 @@ def _run_transcription_process(
                     q.put(('progress', 10, GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE))
 
             local_options = {}
-            if local_models_dir is not None:
+            if local_only:
                 ggml = Path(models_dir) / f"ggml-{model_name}.bin"
                 if not asr_engines.has_local_model(model_name, models_dir=models_dir):
-                    q.put(('missing_models', f"Missing Whisper model: {ggml.name}"))
+                    if local_models_dir is not None:
+                        q.put(('missing_models', f"Missing Whisper model: {ggml.name}"))
+                    else:
+                        q.put(('error', "transcribe_error_whisper_fallback_model", {"model": model_name}))
                     return None
                 # pywhispercpp may download for a short name. An explicit
                 # path works only with local weights, including on fallback.
@@ -289,7 +325,14 @@ def _run_transcription_process(
                 q.put(('error', "transcribe_error_model", {"model": model_name, "error": str(exc)}))
                 return None
 
-        engine = _load_backend(requested_backend)
+        cohere_requested = requested_backend == BACKEND_COHERE_MLX
+        if cohere_requested:
+            # Auto mode starts with the local Whisper detector.
+            engine = _load_cohere(10) if language != "auto" else None
+            if engine is None:
+                engine = _load_backend(BACKEND_WHISPER_CPP)
+        else:
+            engine = _load_backend(requested_backend)
         if engine is None:
             return
 
@@ -302,6 +345,7 @@ def _run_transcription_process(
             # After "Preparing" (15 %): the bar must not step back.
             q.put(('progress', 16, "Detecting language..."))
             started = time.monotonic()
+            detection_failed = False
             try:
                 detected_lang, confidence, uncertain = engine.detect_language(
                     audio_path, language_windows=language_windows
@@ -312,11 +356,24 @@ def _run_transcription_process(
                 resolved_language = detected_lang
             except Exception as e:
                 logger.warning("Language auto-detection failed, falling back to English: %s", e)
+                detection_failed = True
                 resolved_language = 'en'
                 # Said out loud: a Russian recording decoded as English is
                 # garbage (audit 2026-11-04 W13); MainWindow warns at the end.
                 q.put(('progress', 16, LANGUAGE_FALLBACK_MESSAGE))
             stage_seconds["language_detection"] = time.monotonic() - started
+
+            if cohere_requested:
+                if detection_failed:
+                    q.put(('progress', 16, COHERE_FALLBACK_DETECTION_MESSAGE))
+                elif resolved_language.lower() in COHERE_LANGUAGES:
+                    # Release Whisper's weights before allocating the MLX model.
+                    engine = None
+                    engine = _load_cohere(16) or _load_backend(BACKEND_WHISPER_CPP)
+                    if engine is None:
+                        return
+                else:
+                    q.put(('progress', 16, COHERE_FALLBACK_LANG_MESSAGE))
 
             if engine.name == BACKEND_GIGAAM_V4 and resolved_language.lower() not in GIGAAM_V4_LANGUAGES:
                 logger.info(
@@ -328,7 +385,7 @@ def _run_transcription_process(
                 if engine is None:
                     return
 
-        if initial_prompt:
+        if initial_prompt and engine.name != BACKEND_COHERE_MLX:
             # Custom vocabulary can contain names and other private context;
             # record only diagnostic size, never its contents.
             logger.info("Using initial prompt (%d chars)", len(initial_prompt))
@@ -437,7 +494,7 @@ def _run_transcription_process(
 
         # Safety net against repetition loops anywhere in the recording:
         # runs per speech chunk (so retries never bridge skipped long pauses),
-        # re-running any looping window through the SAME engine.
+        # re-running a looping window when the engine can vary its decode.
         active_engine = engine
 
         def _retry_loop_window(win_start: float, win_end: float) -> Optional[list[Segment]]:
@@ -474,7 +531,8 @@ def _run_transcription_process(
 
         for group in segment_groups:
             cleaned_group, group_report = guard_repetitions(
-                _drop_credits(group), retry_fn=_retry_loop_window
+                _drop_credits(group),
+                retry_fn=None if active_engine.name == BACKEND_COHERE_MLX else _retry_loop_window,
             )
             # A retry may bring credits back.
             segments.extend(_drop_credits(cleaned_group))
@@ -540,7 +598,8 @@ def _run_transcription_process(
                 stage_seconds["diarization"] = time.monotonic() - started
 
         # Word-timestamp mode deliberately keeps its finer phrase grouping for
-        # Cut.  The default offline path benefits from sentence-level cues.
+        # Cut.  The default offline path benefits from sentence-level cues;
+        # Cohere's word-built phrases split mid-sentence without it.
         if not word_timestamps:
             segments = _coalesce_batch_segments(segments)
 

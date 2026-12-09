@@ -90,3 +90,71 @@ def test_start_screen_and_options_show_gigaam_bundle_state(window, monkeypatch, 
     # Live keeps showing the GGML state, not the GigaAM bundle.
     window.live_view.setup.refresh_model_state()
     assert "GigaAM" not in window.live_view.setup.model_combo.itemText(0)
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_cohere_offers_download_once_and_prepares_whisper_when_needed(window, monkeypatch, approve):
+    from PyQt6.QtWidgets import QMessageBox
+
+    from config import get_config
+    from transcriber import Transcriber
+
+    get_config().asr_engine = "cohere-t2"
+    monkeypatch.setattr("core.asr_engines.cohere_preflight_notice", lambda *_args: None)
+    monkeypatch.setattr(Transcriber, "prepare_models", lambda *_a, **_k: False)
+    prepared = []
+    offered = []
+
+    def offer(*_args):
+        offered.append(True)
+        return QMessageBox.StandardButton.Yes if approve else QMessageBox.StandardButton.No
+
+    def ensure(model, engine):
+        prepared.append((model, engine))
+        return True
+
+    monkeypatch.setattr(QMessageBox, "question", offer)
+    monkeypatch.setattr(window, "_ensure_asr_model", ensure)
+    assert window._ensure_file_asr_models([
+        ("tiny", "cohere-t2", "es", False),
+        ("small", "cohere-t2", "auto", False),
+    ])
+    assert offered == [True]
+    assert prepared == [("tiny", "cohere-t2" if approve else "whisper"), ("small", "whisper")]
+
+
+def test_cohere_worker_forwards_settings_and_cancels(monkeypatch, process_events):
+    from threading import Event
+
+    import config
+    from domain.cancellation import OperationCancelled
+    from transcriber import TranscriptionWorker
+
+    entered = Event()
+    options = {}
+
+    def run_transcription(*, on_progress, is_cancelled, **kwargs):
+        options.update(kwargs)
+        entered.set()
+        for _ in range(200):
+            if is_cancelled():
+                raise OperationCancelled()
+            Event().wait(0.01)
+        pytest.fail("Worker did not forward cancellation")
+
+    monkeypatch.setattr("transcriber.run_transcription", run_transcription)
+    monkeypatch.setattr(config, "_config", config.Config(
+        asr_engine="cohere-t2", cohere_variant="cohere-t2", cohere_transcript_mode="verbatim",
+    ))
+    worker = TranscriptionWorker("test.wav", "tiny", "es", asr_engine="cohere-t2")
+    errors = []
+    worker.error.connect(errors.append)
+    worker.start()
+    started = entered.wait(2)
+    worker.cancel()
+    assert worker.wait(3000)
+    process_events()
+    assert started
+    assert errors == ["Cancelled"]
+    assert options["cohere_variant"] == "cohere-t2"
+    assert options["cohere_transcript_mode"] == "verbatim"
