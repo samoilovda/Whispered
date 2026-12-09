@@ -125,8 +125,9 @@ class LiveSessionController:
             show_toast(host, tr("asr_busy", name=busy.label), kind="warning")
             return
         # A missing model downloads here, verified, before the session
-        # starts — not unverified inside the live worker process.
-        if not host._ensure_whisper_model(model):
+        # starts — not unverified inside the live worker process. Live always
+        # decodes with whisper.cpp, whatever Config.asr_engine says.
+        if not host._ensure_ggml_whisper_model(model):
             return
         view.reset_session()
         if self.presentation is not None:

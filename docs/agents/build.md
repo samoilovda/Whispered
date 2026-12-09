@@ -14,6 +14,10 @@ Read before changing `build.py`, `main.py` startup, `packaging/`, `appimage/`,
   `main.py::_setup_frozen_runtime()` puts that dir on `sys.path`. With
   `--bundle-libs` it goes to `Contents/Resources/whisper-runtime`; the external
   dir wins when both exist.
+- GigaAM v4 (`istupakov/gigaam-v4-onnx`) runs on `onnxruntime` + `numpy` +
+  `sherpa_onnx` (Silero VAD), all already core dependencies on macOS, Windows,
+  and Linux — no PyTorch is bundled or required. Weights are never bundled in
+  `.app`; they download on user action via `ModelRepository`.
 - Transcription children are spawned by re-executing the frozen binary:
   `multiprocessing.freeze_support()` in `main.py` must run after
   `_setup_frozen_runtime()` (children import pywhispercpp from the external lib

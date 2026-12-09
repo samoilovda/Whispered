@@ -110,13 +110,16 @@ def save_new_record(
         return None
     try:
         store = get_history_store()
+        actual_model = getattr(result, "model", "") or model
+        actual_engine = getattr(result, "engine", "") or ""
         record_id = store.add(
             result,
             source_path=source_path,
-            model=model,
+            model=actual_model,
             speaker_names=speaker_names or {},
             source_kind=source_kind,
             source_name=source_name,
+            **({"engine": actual_engine} if actual_engine else {}),
         )
         # The first version is written at once, so a record that is never
         # edited still has a baseline to restore to.

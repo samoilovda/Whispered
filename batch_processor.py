@@ -102,6 +102,7 @@ class BatchWorker(BaseWorker):
         use_gpu: bool = True,
         parent: Optional[QObject] = None,
         transcriber: Optional[Transcriber] = None,
+        asr_engine: Optional[str] = None,
     ):
         super().__init__(parent)
         self.items = items
@@ -112,6 +113,7 @@ class BatchWorker(BaseWorker):
         self.enable_diarization = enable_diarization
         self.num_speakers = num_speakers
         self.use_gpu = use_gpu
+        self.asr_engine = asr_engine
         self._transcriber = transcriber if transcriber is not None else Transcriber()
         self._current_index = -1
         self._batch_finished_emitted = False
@@ -229,6 +231,7 @@ class BatchWorker(BaseWorker):
             use_gpu=own.get("use_gpu", self.use_gpu),
             batch_vad=own.get("batch_vad"),
             language_windows=own.get("language_windows"),
+            asr_engine=own.get("asr_engine", self.asr_engine),
             on_progress=on_progress,
             on_finished=on_finished,
             on_error=on_error,
@@ -400,6 +403,7 @@ class BatchProcessor(QObject):
         enable_diarization: bool = False,
         num_speakers: Optional[int] = None,
         use_gpu: bool = True,
+        asr_engine: Optional[str] = None,
     ):
         """Start processing the batch queue."""
         if self.is_processing:
@@ -428,6 +432,7 @@ class BatchProcessor(QObject):
             num_speakers=num_speakers,
             use_gpu=use_gpu,
             transcriber=self._transcriber,
+            asr_engine=asr_engine,
         )
 
         # Connect signals

@@ -19,7 +19,7 @@ class FFmpegUnavailableError(MediaConversionError):
     """No FFmpeg executable could be resolved for a required conversion."""
 
 
-def convert_to_wav(input_path: str) -> str:
+def convert_to_wav(input_path: str, *, _local_only: bool = False) -> str:
     """
     Convert audio/video file to WAV format using FFmpeg.
     Return a unique temporary WAV path or raise a diagnostic error.
@@ -39,7 +39,9 @@ def convert_to_wav(input_path: str) -> str:
     try:
         # Convert to 16kHz mono WAV (optimal for Whisper)
         result = subprocess.run([
-            ffmpeg, '-y', '-i', input_path,
+            ffmpeg, '-y',
+            *(['-nostdin', '-protocol_whitelist', 'file,pipe'] if _local_only else []),
+            '-i', input_path,
             '-ar', '16000',  # 16kHz sample rate
             '-ac', '1',       # Mono
             '-c:a', 'pcm_s16le',  # 16-bit PCM

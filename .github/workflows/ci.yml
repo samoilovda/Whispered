@@ -84,7 +84,7 @@ jobs:
         run: |
           mypy --ignore-missing-imports core/ transcriber.py diarizer.py \
             exporters.py utils.py config.py version.py domain/ application/ \
-            infrastructure/ batch_processor.py book_pipeline.py recording_pipeline.py ui/
+            infrastructure/ batch_processor.py book_pipeline.py recording_pipeline.py ui/ whispered_cli.py
 
       # Unlike tests/, this suite runs against real PyQt6 — tests/conftest.py
       # installs stand-in modules, so the two suites must never share a run.

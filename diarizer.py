@@ -256,6 +256,29 @@ class Diarizer:
         return result
 
 
+class _LocalDiarizer(Diarizer):
+    """Use verified speaker models without entering the download path."""
+
+    def ensure_models(
+        self,
+        on_progress: Optional[Callable[[int, str], None]] = None,
+        is_cancelled: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Path]:
+        from core.model_manifest import MANIFEST
+        from core.model_repository import ModelRepository
+
+        assert self._models_dir is not None
+        repo = ModelRepository(self._models_dir)
+        paths = {}
+        for key in MODEL_KEYS:
+            if is_cancelled and is_cancelled():
+                raise DiarizationCancelled()
+            if not repo.validate(key):
+                raise FileNotFoundError(f"Missing or invalid speaker model: {key}")
+            paths[key] = self._models_dir / MANIFEST[key].filename
+        return paths
+
+
 # ============================================================================
 # CLUSTERING (pure numpy — unit-tested without the models)
 # ============================================================================

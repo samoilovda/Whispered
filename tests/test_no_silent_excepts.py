@@ -20,7 +20,8 @@ _REPORTS = (
 def _silent_handlers() -> list[str]:
     found = []
     for path in sorted(ROOT.rglob("*.py")):
-        if path.relative_to(ROOT).parts[0] in _SKIP:
+        top = path.relative_to(ROOT).parts[0]
+        if top in _SKIP or top.startswith(".venv"):
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.ExceptHandler):

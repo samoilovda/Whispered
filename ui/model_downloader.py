@@ -7,7 +7,7 @@ themselves, see diarizer.py)
 import os
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 import requests
 from PyQt6.QtWidgets import (
@@ -41,15 +41,22 @@ class DownloadWorker(BaseWorker):
                 pass
 
     def __init__(self, url: str, target_path: str, parent=None,
-                 manifest_key: Optional[str] = None):
+                 manifest_key: Optional[str] = None,
+                 manifest_keys: Optional[Sequence[str]] = None,
+                 models_dir: Optional[str] = None):
         super().__init__(parent)
         self.url = url
         self.target_path = target_path
         # A model in core/model_manifest.py downloads through ModelRepository:
         # pinned URL, size and sha256 checked, atomic replace.
         self.manifest_key = manifest_key
+        self.manifest_keys = list(manifest_keys) if manifest_keys else None
+        self.models_dir = models_dir
 
     def _execute(self) -> None:
+        if self.manifest_keys:
+            self._download_verified_bundle(self.manifest_keys)
+            return
         if self.manifest_key is not None:
             self._download_verified(self.manifest_key)
             return
@@ -116,6 +123,30 @@ class DownloadWorker(BaseWorker):
             return
         self.finished.emit(True, str(path))
 
+    def _download_verified_bundle(self, keys: Sequence[str]) -> None:
+        from core.model_repository import Cancelled, IntegrityError, ModelRepository
+
+        base = Path(self.models_dir) if self.models_dir else Path(self.target_path).parent
+        repo = ModelRepository(models_dir=base)
+        try:
+            paths = repo.ensure_bundle(
+                keys,
+                progress=lambda done, total: self.progress.emit(done, total),
+                cancel=self.is_cancelled,
+            )
+        except Cancelled:
+            self.finished.emit(False, "Cancelled")
+            return
+        except IntegrityError:
+            self.finished.emit(False, tr("download_error_integrity"))
+            return
+        except requests.exceptions.HTTPError as e:
+            status = e.response.status_code if e.response is not None else 0
+            self.finished.emit(False, tr("download_error_not_found") if status == 404
+                               else tr("download_error_http", error=str(e)))
+            return
+        self.finished.emit(True, str(paths[-1]) if paths else str(base))
+
     def _on_error(self, msg: str) -> None:
         self.finished.emit(False, tr("download_error_generic", error=msg))
 
@@ -123,20 +154,34 @@ class DownloadWorker(BaseWorker):
 class ModelDownloaderDialog(QDialog):
     """Dialog showing download progress for missing models."""
 
-    def __init__(self, model_name: str, parent=None, *, manifest_key: Optional[str] = None):
+    def __init__(
+        self,
+        model_name: str,
+        parent=None,
+        *,
+        manifest_key: Optional[str] = None,
+        manifest_keys: Optional[Sequence[str]] = None,
+    ):
         super().__init__(parent)
         from core.model_manifest import MANIFEST, whisper_entry
 
         self.model_name = model_name
         self.download_successful = False
-        entry = MANIFEST[manifest_key] if manifest_key else whisper_entry(model_name)
-        self._manifest_key = entry.key if entry else None
+        self._manifest_keys = list(manifest_keys) if manifest_keys else None
+        if self._manifest_keys:
+            self._manifest_key = None
+            self.target_filename = MANIFEST[self._manifest_keys[0]].filename
+            self.target_path = os.path.join(get_models_dir(), self.target_filename)
+            self.url = MANIFEST[self._manifest_keys[0]].url
+        else:
+            entry = MANIFEST[manifest_key] if manifest_key else whisper_entry(model_name)
+            self._manifest_key = entry.key if entry else None
 
-        self.target_filename = entry.filename if entry else f"ggml-{model_name}.bin"
-        self.target_path = os.path.join(get_models_dir(), self.target_filename)
-        self.url = entry.url if entry else (
-            f"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{self.target_filename}"
-        )
+            self.target_filename = entry.filename if entry else f"ggml-{model_name}.bin"
+            self.target_path = os.path.join(get_models_dir(), self.target_filename)
+            self.url = entry.url if entry else (
+                f"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{self.target_filename}"
+            )
 
         self.worker = None
         self._registry = WorkerRegistry(parent=self)
@@ -196,6 +241,8 @@ class ModelDownloaderDialog(QDialog):
         self.worker = DownloadWorker(
             self.url, self.target_path, parent=self,
             manifest_key=self._manifest_key,
+            manifest_keys=self._manifest_keys,
+            models_dir=get_models_dir(),
         )
         self.worker.progress.connect(self._on_progress)
         self.worker.finished.connect(self._on_download_finished)

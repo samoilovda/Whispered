@@ -53,11 +53,14 @@ from core.multitrack_audio import (
 )
 from core.multitrack_bleed import TrackAudio, suppress_bleed
 from core.onnx_speech import (
+    GIGAAM_V4_MODEL,
     SAMPLE_RATE,
     GigaamRecognizer,
+    GigaamV4Recognizer,
     SpeechModelUnavailable,
     VadParams,
     find_gigaam,
+    find_gigaam_v4,
     find_silero_vad,
     silero_speech_intervals,
     transcribe_windows_gigaam,
@@ -70,7 +73,7 @@ from domain.transcription import Segment, TranscriptionResult
 
 logger = get_logger(__name__)
 
-ENGINES = ("whisper", "gigaam")
+ENGINES = ("whisper", "gigaam", "gigaam-v4")
 ProgressFn = Callable[[int, str], None]
 CancelFn = Callable[[], bool]
 
@@ -179,6 +182,7 @@ def run_whisper_child(
         target=_run_transcription_process,
         args=(wav_path, options.whisper_model, options.language, False, options.n_threads,
               False, None, q, options.initial_prompt, False, options.use_gpu),
+        kwargs={"asr_engine": "whisper"},
     )
     proc.start()
     result: Optional[TranscriptionResult] = None
@@ -290,7 +294,7 @@ def run_pipeline(
     else:
         raise FileNotFoundError(f"{source}: neither a Zoom recording folder nor a media file")
 
-    recognizer: Optional[GigaamRecognizer] = None
+    recognizer: Optional[GigaamRecognizer | GigaamV4Recognizer] = None
     if options.engine == "gigaam":
         model_dir = find_gigaam(options.gigaam_model_dir)
         if model_dir is None:
@@ -299,6 +303,14 @@ def run_pipeline(
                 "istupakov/gigaam-v3-onnx into the Hugging Face cache"
             )
         recognizer = GigaamRecognizer(model_dir, n_threads=options.n_threads)
+    elif options.engine == "gigaam-v4":
+        model_dir = find_gigaam_v4(options.gigaam_model_dir)
+        if model_dir is None:
+            raise SpeechModelUnavailable(
+                "GigaAM v4 ONNX model not found: set gigaam_model_dir or download "
+                "istupakov/gigaam-v4-onnx into the models folder"
+            )
+        recognizer = GigaamV4Recognizer(model_dir, n_threads=options.n_threads)
 
     filters = FilterReport()
     infos: List[TrackInfo] = []
@@ -325,7 +337,7 @@ def run_pipeline(
                 windows = plan_windows(speech, duration, options.windows)
                 check()
                 t0 = time.monotonic()
-                if options.engine == "gigaam":
+                if options.engine in ("gigaam", "gigaam-v4"):
                     assert recognizer is not None
                     segments = transcribe_windows_gigaam(
                         recognizer, samples, windows,
@@ -384,7 +396,12 @@ def run_pipeline(
     if kind == "single_file" and options.diarize_single_file:
         merged = _split_diarized(merged, results)
     progress(95, "Transcript ready")
-    model = options.whisper_model if options.engine == "whisper" else "gigaam-v3-e2e-rnnt"
+    if options.engine == "whisper":
+        model = options.whisper_model
+    elif options.engine == "gigaam-v4":
+        model = GIGAAM_V4_MODEL
+    else:
+        model = "gigaam-v3-e2e-rnnt"
     params: Dict[str, Any] = {
         "language": options.language,
         "vad": {"backend": vad_backend, **vars(options.vad)},

@@ -121,7 +121,7 @@ python -m pytest tests/ -q
 python -m compileall -q . -x '.venv|.claude|build|dist|docs/archive'
 .venv/bin/python -m mypy --ignore-missing-imports core/ transcriber.py diarizer.py \
     exporters.py utils.py config.py version.py domain/ application/ infrastructure/ \
-    batch_processor.py book_pipeline.py recording_pipeline.py ui/
+    batch_processor.py book_pipeline.py recording_pipeline.py ui/ whispered_cli.py
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests_qt/ -q
 ```
 

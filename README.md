@@ -49,6 +49,8 @@ mic-only preview: Live system-audio capture is macOS-only for now.
 
 To build from source instead, see [Building](#building).
 
+For scripts and agents, [the headless CLI](docs/HEADLESS_CLI.md) transcribes files without PyQt6.
+
 ---
 
 ## How it works

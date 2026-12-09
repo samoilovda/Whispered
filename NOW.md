@@ -1,22 +1,25 @@
 # Whispered: сейчас
-Обновлено 02.12.2026 (кем: сессия штаба). Правило: при старте прочти, при уходе обнови — замени устаревшее, не дописывай хвостом.
+Обновлено 09.12.2026 (ветка `feat/headless-cli`). Правило: при старте прочти, при уходе обнови — замени устаревшее, не дописывай хвостом.
 
 <!-- board -->
 Состояние: зелёный — поддержка, только поломки
-Ждём:
-- Денис: незакоммиченные `LLM_RESEARCH.ru.md` и план аудита 27.10 — коммитить или выбросить
+В работе: PR headless CLI `python -m whispered_cli` (ветка `feat/headless-cli`), ждёт ревью владельца
+Проверить: прогон на реальной записи с диаризацией и LLM-шагами через LM Studio
 <!-- /board -->
 
 ## Что это и где работает
 Офлайн-приложение PyQt6 для транскрибации аудио/видео (whisper.cpp, диаризация, локальные LLM через LM Studio, YouTube-пакет). Основная платформа — macOS, Linux из исходников, Windows preview. Крутится у владельца локально; выкладка — релизы GitHub (`release.yml`, см. `docs/agents/build.md`). Режим портфеля: поддержка, только поломки.
 
 ## В работе
-- `2e1c6c1` (после v0.16.0, не выпущено): MP3 и WAV не 16 кГц теперь конвертируются до поиска пауз — в 0.16.0 защита от пауз на MP3 молча не работала. Локальная сборка с исправлением стоит в `/Applications`.
+- `feat/headless-cli`: `python -m whispered_cli` запускает общий пакетный ASR без Qt. Форматы, коды возврата и шаги LM Studio — в `docs/HEADLESS_CLI.md`. Проверено 09.12: pytest 1615 + tests_qt 764 зелёные, реальный прогон Whisper и GigaAM на коротком файле. Диаризация и LLM-шаги вживую не гонялись. PR открыт.
+- `79fa316` (02.12, не выпущено): **GigaAM v4 — второй движок** (Настройки → движок; по умолчанию Whisper). `core/asr_engines.py`: whisper.cpp и GigaAM v4 на onnxruntime (`istupakov/gigaam-v4-onnx`, ~950 МБ, качается по запросу). Защиты от пауз/повторов/титров общие. Live всегда на GGML Whisper. ru_long: whisper.cpp 9,34%, GigaAM v4 4,32%, в 3 раза быстрее. Локальная сборка в `/Applications`. Следующий шаг — выпуск 0.17.0 по слову владельца.
+- CoreML для GigaAM отклонён 02.12 (замер, M4 Pro, ru_long 14,2 мин): CPU 10,3 с (RTF 0,012); CoreML для энкодера медленнее в 2–2,5 раза (Neural Engine 19,9 с, GPU 23,6 с, ALL 26,2 с), WER тот же 4,30%; формат MLProgram на этой модели не грузится. Не возвращаться без новой версии onnxruntime или своей конвертации в CoreML.
+- MLX-Whisper отклонён 02.12 (на длинном русском 13,3% против 9,3%, +400 МБ к приложению); полная версия с MLX сохранена в ветке `feat/mlx-gigaam-engines` (`c878ed7`). Worktree `~/Projects/worktrees/whispered-engines` и `whispered-asr-bench` (бенчмарк, `bench/asr-2026-12`, не закоммичен) — убрать по слову владельца.
+- **v0.16.1** опубликован 02.12 (`f0228fd`): MP3 и WAV не 16 кГц теперь конвертируются до поиска пауз — в 0.16.0 защита от пауз на MP3 молча не работала. Локальная сборка с исправлением стоит в `/Applications`.
 - Выпуск **v0.16.0** опубликован 02.12 (тег на `a5d5504`, macOS/Windows/Linux), локальная сборка стоит в `/Applications`. Самоподписанного сертификата «Whispered Local Signing» в связке ключей нет — сборка ad-hoc, как и 0.15.
 - Тест `test_no_config_field_is_read_by_a_name_it_does_not_have` падает локально из-за старой копии в `.claude/worktrees/jolly-northcutt-b987d9` (в CI зелёный).
-- Ветка `bench/asr-2026-12` (worktree `~/Projects/worktrees/whispered-asr-bench`) — сравнение GigaAM v4 / Qwen3-ASR / Cohere Transcribe с Whisper, задача у Gemini Neon (`~/Projects/hq/reports/neon-whispered-asr-bench.md`).
 - Защита от длинных пауз (`1c69e9a`, 02.12: длинные паузы ≥20 с вырезаются до Whisper, страж зацикливаний с одним повтором при temperature 0.4, отсев «Субтитры создавал…»; `core/long_pause.py`, `domain/repetition_guard.py`). На реальной записи с 5-мин паузой: было 152 одинаковых сегмента подряд, стало ≤2. Открытых PR нет. Worktree `~/Projects/worktrees/whispered-long-pause` (уже в main) можно убрать.
-- Незакоммичено (не моё, не трогать): изменён `docs/LLM_RESEARCH.ru.md` (+27 строк), новый `docs/AUDIT_2026-10-27_FIX_PLAN.ru.md`.
+- 08.12: замер контекста Gemma 4 12B (§5.10, безопасно ~50k) закоммичен; план исправлений аудита 27.10 — в Корзине (заменён аудитом 04.11).
 - Worktree: `.claude/worktrees/llm-package-dc0431` (ветка `stelve/llm-package-dc0431`, уже в main, чистый), `lucid-payne-a8c084` (уже в main), `jolly-northcutt-b987d9` (`fix/ci-host-dependent-tests`, +4 коммита вне main, есть неотслеживаемый `.venv`). Что с ними делать — (проверить).
 
 ## Следующий шаг

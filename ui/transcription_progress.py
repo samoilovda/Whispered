@@ -36,6 +36,10 @@ def localized_progress(message: str) -> str:
         "Cancelling...": "progress_cancelling",
         "Language detection failed, using English": "progress_language_fallback",
         "The automatic language choice is uncertain": "progress_language_uncertain",
+        "GigaAM v4 supports only ru/en, falling back to Whisper": "progress_gigaam_fallback_lang",
+        "GigaAM v4 does not support translation, falling back to Whisper": "progress_gigaam_fallback_translate",
+        "GigaAM v4 unavailable, falling back to Whisper": "progress_gigaam_fallback_unavailable",
+        "Word timestamps unavailable for this engine, using whisper.cpp": "progress_cut_fallback_whisper_cpp",
     }
     if message in exact:
         return tr(exact[message])
