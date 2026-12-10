@@ -607,9 +607,12 @@ class RunView(QWidget):
         self._recompute_overall()
 
     def on_step_progress(self, name: str, percent: int, message: str) -> None:
+        from core.transcribe_pipeline import COHERE_SPEAKER_MODELS_SKIPPED
+        from ui.transcription_progress import localized_progress
+
         row = self._rows.get(name)
         if row is not None:
-            row.set_progress(percent, message)
+            row.set_progress(percent, localized_progress(message) if message == COHERE_SPEAKER_MODELS_SKIPPED else message)
         self._recompute_overall()
 
     def on_step_finished(self, name: str, outcome: StepOutcome) -> None:

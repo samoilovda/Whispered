@@ -23,6 +23,7 @@ from core.asr_engines import (
     COHERE_LANGUAGES,
     GIGAAM_V4_MODEL_ID,
     VALID_ASR_ENGINES,
+    _find_verified_cohere_mlx,
     cohere_preflight_notice,
     has_local_model,
 )
@@ -119,10 +120,13 @@ def _prepare_models(
 
     missing = []
     keys = []
-    if not has_local_model(
-        model, asr_engine=engine, models_dir=directory,
-        cohere_variant=cohere_variant, cohere_model_dir=cohere_model_dir,
-    ):
+    if engine == ASR_ENGINE_COHERE:
+        installed = _find_verified_cohere_mlx(
+            cohere_model_dir, directory, variant=cohere_variant, is_cancelled=cancelled,
+        ) is not None
+    else:
+        installed = has_local_model(model, asr_engine=engine, models_dir=directory)
+    if not installed:
         model_id = {ASR_ENGINE_COHERE: cohere_variant, ASR_ENGINE_GIGAAM_V4: GIGAAM_V4_MODEL_ID}.get(engine, model)
         missing.append(f"{engine} model {model_id}")
         keys = required_manifest_keys(model, asr_engine=engine, cohere_variant=cohere_variant)
@@ -176,12 +180,12 @@ def _transcribe(
     diarize = args.diarize or args.speakers is not None
     preparation_engine = engine
     if engine == ASR_ENGINE_COHERE:
-        installed = has_local_model(
-            model, asr_engine=engine, models_dir=directory,
-            cohere_variant=cfg.cohere_variant, cohere_model_dir=cfg.cohere_model_dir,
-        )
-        if (cohere_preflight_notice(language, False) or cfg.cohere_variant not in COHERE_BUNDLE_KEYS
-                or not (installed or args.download)):
+        if (
+            cohere_preflight_notice(language, False) or cfg.cohere_variant not in COHERE_BUNDLE_KEYS
+            or not (args.download or _find_verified_cohere_mlx(
+                cfg.cohere_model_dir, directory, variant=cfg.cohere_variant, is_cancelled=cancelled,
+            ))
+        ):
             preparation_engine = ASR_ENGINE_WHISPER
         elif language.strip().lower() == "auto":
             _prepare_models(model, ASR_ENGINE_WHISPER, directory, False, args.download, progress, cancelled)
@@ -189,7 +193,7 @@ def _transcribe(
         model, preparation_engine, directory, diarize, args.download, progress, cancelled,
         cohere_variant=cfg.cohere_variant, cohere_model_dir=cfg.cohere_model_dir,
     )
-    return run_transcription(
+    options = dict(
         on_progress=progress, is_cancelled=cancelled, quiet=args.quiet,
         filepath=str(args.file.resolve()), model_name=model,
         language=language, translate=False,
@@ -202,6 +206,23 @@ def _transcribe(
         cohere_variant=cfg.cohere_variant, cohere_transcript_mode=cfg.cohere_transcript_mode,
         cohere_model_dir=cfg.cohere_model_dir,
     )
+    try:
+        return run_transcription(**options)
+    except MissingModels as exc:
+        if not (engine == ASR_ENGINE_COHERE and args.download and len(exc.event) == 3
+                and (reason := exc.event[2].get("cohere_error"))):
+            raise
+        progress(0, f"Cohere failed to load: {reason}. Preparing Whisper.")
+        try:
+            _prepare_models(model, ASR_ENGINE_WHISPER, directory, False, True, progress, cancelled)
+            return run_transcription(**{**options, "asr_engine": ASR_ENGINE_WHISPER})
+        except TranscriptionFailed as fallback:
+            message = str(fallback)
+            if not isinstance(fallback, MissingModels) and len(fallback.event) == 3:
+                from core.i18n import tr
+
+                message = tr(fallback.event[1], **fallback.event[2])
+            raise type(fallback)((fallback.event[0], f"Cohere failed to load: {reason}. {message}")) from fallback
 
 
 def _inventory(cfg: Config) -> dict[str, Any]:

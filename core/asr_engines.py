@@ -5,9 +5,9 @@ given a 16 kHz mono ``float32`` audio slice and an explicit language, return
 :class:`domain.transcription.Segment` objects with timestamps in seconds from
 the start of the slice (plus word timings when ``word_timestamps=True``).
 
-Higher-level guards (long-pause splitting, repetition-loop retry, subtitle
-credit filtering, segment coalescing, diarization) live in ``core.transcribe_pipeline``
-and apply identically to every engine.
+Higher-level processing (long-pause splitting, repetition-loop retry, subtitle
+credit filtering, segment coalescing, diarization) lives in
+``core.transcribe_pipeline``.
 
 Offline-first: no engine in this module downloads weights from the network.
 Models must already be present locally (downloaded via ``ModelRepository`` on
@@ -38,7 +38,8 @@ from core.model_manifest import (
     gigaam_v4_dir_name,
     whisper_entry,
 )
-from domain.transcription import ScoredWord, Segment, Word
+from domain.transcription import BACKEND_COHERE_MLX as BACKEND_COHERE_MLX
+from domain.transcription import ScoredWord, Segment, Word, _segment_text_separator
 
 logger = get_logger(__name__)
 
@@ -53,12 +54,12 @@ VALID_ASR_ENGINES = frozenset({ASR_ENGINE_WHISPER, ASR_ENGINE_GIGAAM_V4, ASR_ENG
 # Concrete runtime backend identifiers stored on TranscriptionResult.engine
 BACKEND_WHISPER_CPP = "whisper.cpp"
 BACKEND_GIGAAM_V4 = "gigaam-v4"
-BACKEND_COHERE_MLX = "cohere-t2-mlx"
 
 GIGAAM_V4_MODEL_ID = "gigaam-v4-e2e-rnnt"
 GIGAAM_V4_LANGUAGES = frozenset({"ru", "en"})
 COHERE_LANGUAGES = frozenset({"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"})
 COHERE_MLX_CACHE_LIMIT = 512 * 1024 * 1024
+_LANGUAGE_CONFIDENCE_MIN = 0.65
 
 REPETITION_RETRY_TEMPERATURE = 0.4
 
@@ -179,7 +180,7 @@ def select_backend(
         notice = cohere_preflight_notice(language, translate)
         if notice:
             return whisper_backend, [notice]
-        if find_cohere_mlx(cohere_model_dir, models_dir, variant=cohere_variant) is None:
+        if _find_verified_cohere_mlx(cohere_model_dir, models_dir, variant=cohere_variant) is None:
             return whisper_backend, [COHERE_FALLBACK_MODEL_MESSAGE]
         try:
             _cohere_runtime()
@@ -237,6 +238,45 @@ def find_cohere_mlx(
     explicit: str = "", models_dir: str | Path | None = None, *, variant: str = COHERE_DEFAULT_VARIANT,
 ) -> Path | None:
     """Find a complete local Cohere bundle by size without hashing its weights."""
+    return _find_cohere_bundle(explicit, models_dir, variant)
+
+
+def _find_verified_cohere_mlx(
+    explicit: str, models_dir: str | Path | None, *, variant: str,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> Path | None:
+    """Verify candidate bundles in a worker, child process or CLI."""
+    return _find_cohere_bundle(explicit, models_dir, variant, verify=True, is_cancelled=is_cancelled)
+
+
+# Each process can reuse a digest while the file's identity and metadata match.
+_cohere_hashes: dict[Path, tuple[tuple[int, ...], str]] = {}
+
+
+def _file_signature(stat: os.stat_result) -> tuple[int, ...]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _cohere_checksum_matches(
+    path: Path, expected: str, is_cancelled: Callable[[], bool] | None,
+) -> bool:
+    from core.model_repository import _sha256_file
+
+    signature = _file_signature(path.stat())
+    cached = _cohere_hashes.get(path)
+    if cached is not None and cached[0] == signature:
+        return cached[1] == expected
+    checksum = _sha256_file(path, is_cancelled=is_cancelled)
+    if signature != _file_signature(path.stat()):
+        return False
+    _cohere_hashes[path] = signature, checksum
+    return checksum == expected
+
+
+def _find_cohere_bundle(
+    explicit: str, models_dir: str | Path | None, variant: str, *,
+    verify: bool = False, is_cancelled: Callable[[], bool] | None = None,
+) -> Path | None:
     from core.paths import models_dir as default_models_dir
 
     keys = COHERE_BUNDLE_KEYS.get(variant)
@@ -249,9 +289,14 @@ def find_cohere_mlx(
     entries = [MANIFEST[key] for key in keys]
     for candidate in candidates:
         try:
-            files = [(candidate / Path(entry.filename).relative_to(dirname), entry.size_bytes) for entry in entries]
-            if all(path.is_file() and path.stat().st_size == size for path, size in files):
-                return candidate.resolve()
+            candidate = candidate.resolve()
+            files = [(candidate / Path(entry.filename).relative_to(dirname), entry) for entry in entries]
+            if not all(path.is_file() and path.stat().st_size == entry.size_bytes for path, entry in files):
+                continue
+            if verify and not all(_cohere_checksum_matches(path, entry.sha256, is_cancelled) for path, entry in files):
+                logger.warning("Cohere model checksum validation failed at %s", candidate)
+                continue
+            return candidate
         except OSError as exc:
             logger.debug("Could not inspect Cohere model at %s: %s", candidate, exc)
     return None
@@ -382,7 +427,7 @@ def _vote_language_windows(
         return None
     best = max(votes, key=lambda lang: (len(votes[lang]), sum(votes[lang])))
     confidence = sum(votes[best]) / len(votes[best])
-    return best, confidence, len(votes) > 1 or confidence < 0.65
+    return best, confidence, len(votes) > 1 or confidence < _LANGUAGE_CONFIDENCE_MIN
 
 
 # ---------------------------------------------------------------------------
@@ -723,7 +768,7 @@ class CohereMlxEngine:
             raise RuntimeError("Cohere Transcribe 2 requires Apple Silicon macOS")
         if transcript_mode not in ("clean", "verbatim"):
             raise ValueError(f"Unknown Cohere transcript mode: {transcript_mode!r}")
-        model_dir = find_cohere_mlx(cohere_model_dir, models_dir, variant=variant)
+        model_dir = _find_verified_cohere_mlx(cohere_model_dir, models_dir, variant=variant)
         if model_dir is None:
             raise FileNotFoundError(f"Local Cohere Transcribe 2 bundle unavailable: {variant}")
         self.model_id = variant
@@ -733,6 +778,7 @@ class CohereMlxEngine:
         self._n_threads = n_threads
         self._use_gpu = use_gpu
         mx, load = _cohere_runtime()
+        mx.set_default_device(mx.gpu if use_gpu else mx.cpu)
         mx.set_cache_limit(COHERE_MLX_CACHE_LIMIT)
         # A Path bypasses mlx-audio's repo lookup. Select the local architecture
         # explicitly, including for bundles kept at a custom path.
@@ -780,7 +826,7 @@ class CohereMlxEngine:
             samples, language=language, transcript_mode=self._transcript_mode, word_timestamps=True,
         )
         segments: list[Segment] = []
-        separator = "" if language in {"ja", "zh"} else " "
+        separator = _segment_text_separator(language, self.name)
         for chunk in result.segments:
             words = [
                 Word(start=word["start"], end=word["end"], text=separator + word["word"].strip())

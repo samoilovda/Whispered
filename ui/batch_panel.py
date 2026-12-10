@@ -16,7 +16,7 @@ from batch_processor import BatchProcessor, BatchItem, BatchStatus
 from domain.queue import QueueSnapshot
 from ui.theme import set_role
 from ui.toast import show_toast
-from ui.transcription_progress import COHERE_FALLBACK_KEYS, localized_progress
+from ui.transcription_progress import TRANSCRIPTION_WARNING_MESSAGES, localized_progress
 from ui.empty_state import EmptyStateWidget
 from core.i18n import tr
 from ui.i18n_helpers import Retranslator
@@ -526,7 +526,7 @@ class BatchPanel(QWidget):
 
     def _on_item_progress(self, index: int, progress: int, message: str):
         """Handle item progress update."""
-        if message in COHERE_FALLBACK_KEYS:
+        if message in TRANSCRIPTION_WARNING_MESSAGES:
             show_toast(self, localized_progress(message), kind="warning")
         self._update_item_widget(index)
 

@@ -22,6 +22,11 @@ from typing import Dict, Iterable, List, Optional
 # hard English recording had a median of 0.80, and its garbled phrases
 # ("being hanged in in an air in in the air") sat at 0.66–0.70.
 LOW_CONFIDENCE = 0.70
+BACKEND_COHERE_MLX = "cohere-t2-mlx"
+
+
+def _segment_text_separator(language: str, engine: str) -> str:
+    return "" if engine == BACKEND_COHERE_MLX and language.lower() in {"ja", "zh"} else " "
 
 
 @dataclass
@@ -90,7 +95,7 @@ class TranscriptionResult:
     @property
     def full_text(self) -> str:
         """Get the complete transcription as plain text."""
-        return ' '.join(seg.text.strip() for seg in self.segments)
+        return _segment_text_separator(self.language, self.engine).join(seg.text.strip() for seg in self.segments)
 
     def speaker_label(self, speaker_id: Optional[str]) -> Optional[str]:
         """Resolve a speaker id to its display name (or the id if unmapped)."""

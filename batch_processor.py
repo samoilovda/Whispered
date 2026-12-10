@@ -232,6 +232,8 @@ class BatchWorker(BaseWorker):
             batch_vad=own.get("batch_vad"),
             language_windows=own.get("language_windows"),
             asr_engine=own.get("asr_engine", self.asr_engine),
+            _cohere_options={key: own[key] for key in
+                             ("cohere_variant", "cohere_transcript_mode", "cohere_model_dir") if key in own},
             on_progress=on_progress,
             on_finished=on_finished,
             on_error=on_error,

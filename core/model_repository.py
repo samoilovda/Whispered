@@ -35,6 +35,7 @@ import requests
 from core.logger import get_logger
 from core.model_manifest import MANIFEST, ModelEntry
 from core.paths import models_dir as _models_dir_fn
+from domain.cancellation import check_cancelled
 
 logger = get_logger(__name__)
 
@@ -293,11 +294,13 @@ class ModelRepository:
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
-def _sha256_file(path: Path) -> str:
+def _sha256_file(path: Path, *, is_cancelled: Callable[[], bool] | None = None) -> str:
     """Return the lowercase hex SHA-256 of *path*."""
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         while True:
+            if is_cancelled is not None:
+                check_cancelled(is_cancelled)
             buf = fh.read(65_536)
             if not buf:
                 break

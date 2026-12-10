@@ -69,6 +69,7 @@ def prepare_follow_up(
                              profile=_queued_profile(item),
                              article_formats=recipe.params.get("article_formats"),
                              recipe_terms=recipe.params.get("vocabulary")),
+                "file_asr_engine": item.snapshot.transcription.get("asr_engine", cfg.asr_engine),
                 **_frozen_default(item), **(extra_params or {})},
         get_result=get_result, is_cancelled=run.is_cancelled,
     )

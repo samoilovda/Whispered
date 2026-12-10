@@ -1636,6 +1636,8 @@
   "progress_cohere_fallback_runtime": "Cohere Transcribe 2 requires a working mlx-audio installation. Using Whisper.",
   "progress_cohere_fallback_model": "Cohere Transcribe 2 model unavailable. Using Whisper.",
   "progress_cohere_fallback_detection": "Could not detect a supported language for Cohere Transcribe 2. Using Whisper.",
+  "progress_checking_cohere": "Checking Cohere Transcribe 2 model files…",
+  "progress_cohere_speaker_models_skipped": "Speaker models are missing or invalid. The transcript will have no speaker labels.",
   "progress_cut_fallback_whisper_cpp": "Word timestamps unavailable for this engine — using whisper.cpp",
   "transcribe_language_fallback_warning": "The language could not be detected, so the recording was transcribed as English. If it is in another language, choose it explicitly and transcribe again."
 }

@@ -1640,6 +1640,8 @@
   "progress_cohere_fallback_runtime": "Для Cohere Transcribe 2 нужен рабочий пакет mlx-audio. Используется Whisper.",
   "progress_cohere_fallback_model": "Модель Cohere Transcribe 2 недоступна. Используется Whisper.",
   "progress_cohere_fallback_detection": "Не удалось определить язык для Cohere Transcribe 2. Используется Whisper.",
+  "progress_checking_cohere": "Проверка файлов модели Cohere Transcribe 2…",
+  "progress_cohere_speaker_models_skipped": "Модели спикеров отсутствуют или повреждены. Транскрипция будет без разметки спикеров.",
   "progress_cut_fallback_whisper_cpp": "Пословные метки недоступны для этого движка — использую whisper.cpp",
   "transcribe_language_fallback_warning": "Язык записи не определился, поэтому она расшифрована как английская. Если язык другой, выберите его явно и запустите расшифровку снова."
 }

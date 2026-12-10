@@ -91,6 +91,7 @@ class RecipeRunController:
 
     def _build_context(
         self, result: TranscriptionResult, record_id: Any, run: JobRun, recipe: Recipe,
+        *, file_asr_engine: str | None = None,
     ) -> StepContext:
         """The StepContext every step of *run* reads — the window's current
         source, generation settings and Cover workspace."""
@@ -116,6 +117,7 @@ class RecipeRunController:
                 custom_prompt_path=host.book_panel.custom_prompt_edit.text().strip(),
                 article_formats=recipe.params.get("article_formats"),
                 recipe_terms=recipe.params.get("vocabulary"),
+                file_asr_engine=file_asr_engine,
                 # The "YouTube video" recipe includes the cover step, so it
                 # has to render what the Cover workspace is actually set to
                 # rather than _cover_runner's own fallback defaults.
@@ -164,7 +166,9 @@ class RecipeRunController:
         self.job_run = run
         self._spec = spec
         self._step_names = step_names
-        self._context = self._build_context(result, record_id, run, recipe)
+        self._context = self._build_context(
+            result, record_id, run, recipe, file_asr_engine=None if already_streamed else get_config().asr_engine,
+        )
         self._run_id = None
         self.record_id = host._last_record_id
         host.run_view.bind_run(run)

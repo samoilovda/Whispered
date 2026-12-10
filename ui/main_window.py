@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QLabel, QFileDialog, QMessageBox, QDialog,
     QApplication, QTabWidget,
     QTextEdit, QLineEdit, QPlainTextEdit, QStackedWidget, QToolButton, QMenu, QInputDialog,
-    QProgressBar, QPushButton,
+    QProgressBar, QProgressDialog, QPushButton,
 )
 from PyQt6.QtCore import QByteArray, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut, QDragEnterEvent, QDropEvent
@@ -93,8 +93,9 @@ from timeline_export import write_edl
 from video_edit import mark_pauses
 from video_cut import assemble_draft
 from core.live.runtime import LiveRuntime
+from core.transcribe_pipeline import COHERE_SPEAKER_MODELS_SKIPPED
 from ui.transcription_progress import (
-    COHERE_FALLBACK_KEYS,
+    TRANSCRIPTION_WARNING_MESSAGES,
     format_eta,
     localized_progress,
     timeline_stage_for_progress,
@@ -224,6 +225,8 @@ def _result_from_payload(payload: dict) -> TranscriptionResult:
         language=payload.get("language", ""),
         duration=payload.get("duration", 0.0),
         speaker_names=payload.get("speaker_names") or {},
+        engine=payload.get("engine", ""),
+        model=payload.get("model", ""),
     )
 
 
@@ -339,6 +342,7 @@ class MainWindow(QMainWindow):
         # ETA tracking
         self._transcription_start: float = 0.0
         self._language_fell_back = False
+        self._speaker_models_skipped = False
         self._last_record_id: int | None = None
         self._versions_dialog = None  # B8: TranscriptVersionsDialog, lazily created
         self.live_session = LiveSessionController(self)
@@ -2496,7 +2500,7 @@ class MainWindow(QMainWindow):
 
         # The model comes first: declining its download must leave the open
         # record exactly as it was.
-        if not self._ensure_file_asr_models([(model, get_config().asr_engine, language, translate)]):
+        if not self._ensure_file_asr_models([(model, get_config().asr_engine, language, translate, None)]):
             self.status_label.setText(tr("status_cancelled"))
             return
 
@@ -2526,6 +2530,7 @@ class MainWindow(QMainWindow):
 
         self._transcription_start = time.monotonic()
         self._language_fell_back = False
+        self._speaker_models_skipped = False
         # Build initial prompt from custom vocabulary
         from core.glossary import recipe_whisper_terms
 
@@ -2579,20 +2584,65 @@ class MainWindow(QMainWindow):
 
         return self._ensure_asr_model(model, ASR_ENGINE_WHISPER)
 
-    def _ensure_asr_model(self, model: str, engine: str) -> bool:
+    def _check_cohere_bundle(self, variant: str, path: str) -> bool | None:
+        """Check local hashes in a cancellable worker before offering a download."""
+        from core.asr_engines import _find_verified_cohere_mlx
+        from ui.call_worker import CallWorker
+        from utils import get_models_dir
+
+        directory = get_models_dir()
+        dialog = QProgressDialog(tr("progress_checking_cohere"), tr("btn_cancel"), 0, 0, self)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(dialog.reject)
+        ready = None
+
+        def checked(result: object) -> None:
+            nonlocal ready
+            ready = bool(result)
+            dialog.accept()
+
+        def failed(message: str) -> None:
+            logger.warning("Cohere model verification failed: %s", message)
+            show_toast(self, tr("download_error_integrity"), kind="warning")
+            dialog.reject()
+
+        worker = CallWorker(
+            lambda cancelled: _find_verified_cohere_mlx(path, directory, variant=variant, is_cancelled=cancelled),
+            parent=self,
+        )
+        worker.done.connect(checked)
+        worker.failed.connect(failed)
+        self._registry.register(worker, name="cohere_model_check")
+        worker.start()
+        try:
+            dialog.exec()
+            return ready
+        finally:
+            self._registry.retire(worker)
+            dialog.deleteLater()
+
+    def _ensure_asr_model(self, model: str, engine: str, *, cohere_bundle: tuple[str, str] | None = None) -> bool:
         from core.asr_engines import ASR_ENGINE_COHERE, ASR_ENGINE_GIGAAM_V4, required_manifest_keys
 
-        if Transcriber.prepare_models(model, asr_engine=engine):
+        if engine == ASR_ENGINE_COHERE:
+            if cohere_bundle is None:
+                cfg = get_config()
+                cohere_bundle = (cfg.cohere_variant, cfg.cohere_model_dir)
+                ready = self._check_cohere_bundle(*cohere_bundle)
+                if ready is not False:
+                    return bool(ready)
+        elif Transcriber.prepare_models(model, asr_engine=engine):
             return True
         from ui.model_downloader import ModelDownloaderDialog
 
-        variant = get_config().cohere_variant
-        keys = required_manifest_keys(model, asr_engine=engine, cohere_variant=variant)
+        keys = (required_manifest_keys(model, asr_engine=engine, cohere_variant=cohere_bundle[0])
+                if cohere_bundle is not None else required_manifest_keys(model, asr_engine=engine))
         display_name = "GigaAM v4" if engine == ASR_ENGINE_GIGAAM_V4 else model
-        if engine == ASR_ENGINE_COHERE:
+        if cohere_bundle is not None:
             if not keys:
                 return False
-            display_name = dict(cohere_variant_options())[variant]
+            display_name = dict(cohere_variant_options())[cohere_bundle[0]]
         dialog = ModelDownloaderDialog(
             display_name,
             parent=self,
@@ -2601,38 +2651,44 @@ class MainWindow(QMainWindow):
         )
         dialog.start_download()
         dialog.exec()
-        return dialog.download_successful and Transcriber.prepare_models(
-            model, asr_engine=engine
+        return dialog.download_successful and (
+            engine == ASR_ENGINE_COHERE or Transcriber.prepare_models(model, asr_engine=engine)
         )
 
-    def _ensure_file_asr_models(self, requests: list[tuple[str, str, str, bool]]) -> bool:
+    def _ensure_file_asr_models(
+        self, requests: list[tuple[str, str, str, bool, tuple[str, str] | None]],
+    ) -> bool:
         """Prepare the models used by single-file and queued launches."""
         from core.asr_engines import (
             ASR_ENGINE_COHERE, ASR_ENGINE_WHISPER, cohere_preflight_notice, required_manifest_keys,
         )
 
         cfg = get_config()
-        cohere_ready = None
+        cohere_ready: dict[tuple[str, str], bool] = {}
         prepared: set[tuple[str, str]] = set()
-        for model, engine, language, translate in requests:
+        for model, engine, language, translate, bundle in requests:
             if engine == ASR_ENGINE_COHERE:
                 compatible = cohere_preflight_notice(language, translate) is None
-                if compatible and cohere_ready is None:
-                    cohere_ready = Transcriber.prepare_models(model, asr_engine=engine)
-                    if not cohere_ready and required_manifest_keys(
-                        model, asr_engine=engine, cohere_variant=cfg.cohere_variant,
+                bundle = bundle or (cfg.cohere_variant, cfg.cohere_model_dir)
+                if compatible and bundle not in cohere_ready:
+                    ready = self._check_cohere_bundle(*bundle)
+                    if ready is None:
+                        return False
+                    if not ready and required_manifest_keys(
+                        model, asr_engine=engine, cohere_variant=bundle[0],
                     ):
-                        label = dict(cohere_variant_options())[cfg.cohere_variant]
+                        label = dict(cohere_variant_options())[bundle[0]]
                         answer = QMessageBox.question(
                             self, tr("settings_asr_engine_cohere"), tr("download_cohere_offer", model=label),
                             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                             QMessageBox.StandardButton.No,
                         )
                         if answer == QMessageBox.StandardButton.Yes:
-                            if not self._ensure_asr_model(model, engine):
+                            if not self._ensure_asr_model(model, engine, cohere_bundle=bundle):
                                 return False
-                            cohere_ready = True
-                if cohere_ready and compatible and (language or "auto").strip().lower() != "auto":
+                            ready = True
+                    cohere_ready[bundle] = ready
+                if compatible and cohere_ready[bundle] and (language or "auto").strip().lower() != "auto":
                     continue
                 engine = ASR_ENGINE_WHISPER
             if (model, engine) in prepared:
@@ -2672,16 +2728,17 @@ class MainWindow(QMainWindow):
         # file without a snapshot takes the controls'). The controls' model
         # alone is not asked for when no file needs it (audit 2026-11-04 W14).
         items = self.batch_panel.processor.items
-        requests = [
+        requests: list[tuple[str, str, str, bool, tuple[str, str] | None]] = [
             (own.get("model_name", model), own.get("asr_engine") or cfg.asr_engine,
-             own.get("language", language), own.get("translate", translate))
+             own.get("language", language), own.get("translate", translate),
+             (own.get("cohere_variant", cfg.cohere_variant), own.get("cohere_model_dir", cfg.cohere_model_dir)))
             for item in items if item.status.value in ("pending", "error", "cancelled")
             for own in [item.transcription or {}]
         ]
         from core.asr_engines import ASR_ENGINE_COHERE
 
-        if not any(engine == ASR_ENGINE_COHERE for _, engine, _, _ in requests):
-            requests = [(name, cfg.asr_engine, language, translate) for name in batch_models(items, model)]
+        if cfg.asr_engine != ASR_ENGINE_COHERE and not any(engine == ASR_ENGINE_COHERE for _, engine, _, _, _ in requests):
+            requests = [(name, cfg.asr_engine, language, translate, None) for name in batch_models(items, model)]
         if not self._ensure_file_asr_models(requests):
             self.batch_panel.finish_batch()
             self.status_label.setText(tr("status_cancelled"))
@@ -2717,9 +2774,11 @@ class MainWindow(QMainWindow):
 
         if message == LANGUAGE_FALLBACK_MESSAGE:
             self._language_fell_back = True
+        elif message == COHERE_SPEAKER_MODELS_SKIPPED:
+            self._speaker_models_skipped = True
         elif message == LANGUAGE_UNCERTAIN_MESSAGE:
             show_toast(self, tr("progress_language_uncertain"), kind="warning")
-        elif message in COHERE_FALLBACK_KEYS or message in (
+        elif message in TRANSCRIPTION_WARNING_MESSAGES or message in (
             GIGAAM_FALLBACK_LANG_MESSAGE,
             GIGAAM_FALLBACK_TRANSLATE_MESSAGE,
             GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -2752,7 +2811,11 @@ class MainWindow(QMainWindow):
         elapsed = time.monotonic() - self._transcription_start if self._transcription_start else 0
         word_count = len(result.full_text.split())
         self.status_label.setText(tr("status_complete", words=word_count, seconds=int(elapsed)))
-        show_toast(self, tr("toast_complete", words=word_count), kind="success")
+        if self._speaker_models_skipped:
+            self._speaker_models_skipped = False
+            show_toast(self, localized_progress(COHERE_SPEAKER_MODELS_SKIPPED), kind="warning")
+        else:
+            show_toast(self, tr("toast_complete", words=word_count), kind="success")
         if self._language_fell_back:
             # Audit 2026-11-04 W13: auto-detection failed and English was
             # used — say so rather than leave a garbled transcript unexplained.
@@ -3226,6 +3289,7 @@ class MainWindow(QMainWindow):
 
     def _on_error(self, error_message: str):
         """Handle transcription error."""
+        self._speaker_models_skipped = False
         self._reset_ui()
         self.status_label.setText(tr("status_error", error=f"{error_message[:50]}..."))
 

@@ -366,6 +366,10 @@ macOS application:
 
 ```bash
 .venv/bin/pip install pyinstaller
+# On Apple Silicon, install the release's Cohere runtime before building.
+if [ "$(.venv/bin/python -c 'import platform; print(platform.machine())')" = arm64 ]; then
+  .venv/bin/pip install mlx-audio==0.6.10
+fi
 .venv/bin/python build.py
 ```
 

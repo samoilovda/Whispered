@@ -126,6 +126,7 @@ class TranscriptionWorker(BaseWorker):
         self.language_windows = language_windows
         self.long_pause_min_seconds = long_pause_min_seconds
         self.asr_engine = asr_engine
+        self._cohere_options: dict[str, str] | None = None
 
     def _on_error(self, msg: str) -> None:
         self.error.emit(msg)
@@ -142,6 +143,7 @@ class TranscriptionWorker(BaseWorker):
                     "cohere_variant": cfg.cohere_variant,
                     "cohere_transcript_mode": cfg.cohere_transcript_mode,
                     "cohere_model_dir": cfg.cohere_model_dir,
+                    **(self._cohere_options or {}),
                 }
             result = run_transcription(
                 on_progress=self.progress.emit,
@@ -210,6 +212,8 @@ class Transcriber:
         language_windows: Optional[bool] = None,
         long_pause_min_seconds: Optional[float] = None,
         asr_engine: Optional[str] = None,
+        *,
+        _cohere_options: dict[str, str] | None = None,
     ) -> Optional[TranscriptionWorker]:
         """
         Start a transcription job.
@@ -278,6 +282,7 @@ class Transcriber:
             long_pause_min_seconds=long_pause_min_seconds,
             asr_engine=asr_engine,
         )
+        worker._cohere_options = _cohere_options
 
         # Connect signals
         connection = (Qt.ConnectionType.DirectConnection,) if direct_callbacks else ()
