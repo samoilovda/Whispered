@@ -417,10 +417,15 @@ def _diarize_runner(context: StepContext) -> StepRunner:
                 f"Speaker detection needs the source audio, which is missing: {source or '(none)'}"
             )
         from config import get_config
-        from diarizer import DiarizationCancelled, Diarizer
+        from core.asr_engines import ASR_ENGINE_COHERE, BACKEND_COHERE_MLX
+        from core.paths import models_dir
+        from core.transcribe_pipeline import COHERE_SPEAKER_MODELS_SKIPPED
+        from diarizer import DiarizationCancelled, Diarizer, _LocalDiarizer
         from domain.diarization import assign_speakers
 
-        diarizer = Diarizer()
+        local_only = (context.result.engine == BACKEND_COHERE_MLX
+                      or context.params.get("file_asr_engine") == ASR_ENGINE_COHERE)
+        diarizer = _LocalDiarizer(models_dir()) if local_only else Diarizer()
         if not diarizer.is_available():
             raise RuntimeError("Speaker detection is not available: sherpa-onnx is not installed")
         try:
@@ -432,6 +437,12 @@ def _diarize_runner(context: StepContext) -> StepRunner:
             )
         except DiarizationCancelled:
             raise RuntimeError("Speaker detection was cancelled") from None
+        except FileNotFoundError:
+            if not local_only:
+                raise
+            if context.on_progress:
+                context.on_progress(100, COHERE_SPEAKER_MODELS_SKIPPED)
+            return context.result
         result = copy.deepcopy(context.result)
         assign_speakers(result.segments, diarization)
         _write_speaker_transcript(context, result)

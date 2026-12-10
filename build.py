@@ -20,7 +20,9 @@ extension was built for — the .so is tagged cpython-311).
 """
 
 import argparse
+import importlib.util
 import os
+import platform
 import plistlib
 import shutil
 import subprocess
@@ -69,6 +71,19 @@ _WHISPER_GLOBS = (
 
 
 def build_app(bundle_libs: bool = False) -> None:
+    cohere_args = []
+    if platform.machine() == "arm64":
+        if importlib.util.find_spec("mlx_audio") is None:
+            raise SystemExit("Install mlx-audio>=0.6.10 in the build environment before building the arm64 app.")
+        cohere_args = [
+            # MLX's dylibs and Metal kernel library live alongside mlx.core.
+            "--collect-all=mlx",
+            # mlx-audio selects its model architecture by dynamic import.
+            "--hidden-import=mlx_audio.stt.models.cohere_asr_v2",
+            # The STT loader imports snapshot_download through Hub's lazy exports.
+            "--collect-submodules=huggingface_hub",
+            "--copy-metadata=huggingface_hub",
+        ]
     helper = build_capture_helper()
     face_helper = build_face_helper()
     for name in ("build", "dist"):
@@ -107,6 +122,7 @@ def build_app(bundle_libs: bool = False) -> None:
         "--exclude-module=pytest",
         "--exclude-module=PyQt5",
         "--exclude-module=PySide6",
+        *cohere_args,
         "main.py",
     ]
     print("🚀 PyInstaller:", " ".join(args[2:]))

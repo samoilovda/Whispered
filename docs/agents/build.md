@@ -18,6 +18,22 @@ Read before changing `build.py`, `main.py` startup, `packaging/`, `appimage/`,
   `sherpa_onnx` (Silero VAD), all already core dependencies on macOS, Windows,
   and Linux — no PyTorch is bundled or required. Weights are never bundled in
   `.app`; they download on user action via `ModelRepository`.
+- On Apple Silicon, install `mlx-audio>=0.6.10` in the build venv. The macOS
+  release installs 0.6.10 alongside the baseline runtime lock. PyInstaller
+  collects MLX's native libraries and `mlx.metallib` and includes the dynamically
+  loaded `mlx_audio.stt.models.cohere_asr_v2` module and Hugging Face Hub's
+  lazy imports. Cohere's Nano and 2B
+  weights stay in the user's models directory and download on request through
+  `ModelRepository`.
+- In mlx-audio 0.6.10, Cohere's 16 kHz NumPy path needs MLX, NumPy and the
+  native `tokenizers` extension. The shared loader imports `huggingface_hub`
+  and its HTTP dependencies (`httpx2` in the reference Hugging Face Hub
+  release), and reaches `tqdm` through its Phonon/Qwen modules. Passing a
+  local `Path` bypasses Hugging Face model resolution. Transformers, SciPy,
+  SoundDevice, SentencePiece and miniaudio are install-time dependencies of
+  mlx-audio. Its Cohere NumPy path skips their tokenizer, resampling,
+  recording and audio-file helpers. SoundDevice still serves Whispered's
+  microphone capture.
 - Transcription children are spawned by re-executing the frozen binary:
   `multiprocessing.freeze_support()` in `main.py` must run after
   `_setup_frozen_runtime()` (children import pywhispercpp from the external lib

@@ -73,3 +73,30 @@ def test_engine_controls_retranslate_live(make_dialog):
     assert en_hint != ru_hint
     assert "GigaAM v4" in ru_hint
     assert "ru/en" in ru_hint
+
+
+def test_cohere_settings_save_variant_and_mode(make_dialog, monkeypatch):
+    monkeypatch.setattr("core.asr_engines.cohere_platform_supported", lambda: True)
+    dialog = make_dialog()
+    dialog._engine_combo.setCurrentIndex(dialog._engine_combo.findData("cohere-t2"))
+    dialog._cohere_variant_combo.setCurrentIndex(dialog._cohere_variant_combo.findData("cohere-t2"))
+    dialog._cohere_mode_combo.setCurrentIndex(dialog._cohere_mode_combo.findData("verbatim"))
+
+    assert dialog._transcription_form.isRowVisible(dialog._cohere_variant_combo)
+    assert dialog._save_values()
+    assert dialog._cfg.asr_engine == "cohere-t2"
+    assert dialog._cfg.cohere_variant == "cohere-t2"
+    assert dialog._cfg.cohere_transcript_mode == "verbatim"
+
+
+def test_cohere_option_disabled_with_localized_reason(make_dialog, monkeypatch):
+    from config import Config
+    from core.i18n import tr
+
+    monkeypatch.setattr("core.asr_engines.cohere_platform_supported", lambda: False)
+    dialog = make_dialog(Config(asr_engine="cohere-t2"))
+    dialog.retranslate()
+    index = dialog._engine_combo.findData("cohere-t2")
+    assert not dialog._engine_combo.model().item(index).isEnabled()
+    assert dialog._engine_combo.itemText(index) == tr("settings_cohere_unavailable")
+    assert not dialog._cohere_variant_combo.isEnabled()

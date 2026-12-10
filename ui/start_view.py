@@ -42,7 +42,7 @@ from domain.recipe import Recipe, TRANSCRIPT_ONLY, recipe_choices
 from ui.animated_button import AnimatedButton
 from ui.components import FlowLayout
 from ui.option_labels import (
-    performance_mode_options, recipe_label, size_label, whisper_language_options,
+    cohere_variant_options, performance_mode_options, recipe_label, size_label, whisper_language_options,
     whisper_model_name, whisper_model_options,
     whisper_model_options_with_state,
 )
@@ -631,12 +631,22 @@ class StartView(QWidget):
         self.refresh_readiness()
 
     @staticmethod
-    def _model_state(key: str) -> tuple[str, bool]:
-        if get_config().asr_engine == "gigaam-v4":
+    def _model_state(key: str, language: str = "auto", translate: bool = False) -> tuple[str, bool]:
+        from core.asr_engines import ASR_ENGINE_COHERE, ASR_ENGINE_WHISPER, cohere_preflight_notice
+
+        cfg = get_config()
+        engine = cfg.asr_engine
+        if engine == "gigaam-v4":
             # One fixed model: report whether its bundle is on disk.
             _key, _label, downloaded = whisper_model_options_with_state()[0]
             return "GigaAM v4", downloaded
-        for model_key, label, downloaded in whisper_model_options_with_state():
+        if engine == ASR_ENGINE_COHERE:
+            if cohere_preflight_notice(language, translate) is None:
+                _key, _label, downloaded = whisper_model_options_with_state()[0]
+                label = dict(cohere_variant_options()).get(cfg.cohere_variant, tr("settings_asr_engine_cohere"))
+                return label, downloaded
+            engine = ASR_ENGINE_WHISPER
+        for model_key, label, downloaded in whisper_model_options_with_state(engine):
             if model_key == key:
                 return label, downloaded
         return key, True
@@ -653,7 +663,7 @@ class StartView(QWidget):
         provider = cfg.yt_provider or "lmstudio"
         key_field = {"openai": "yt_openai_api_key", "anthropic": "yt_anthropic_api_key"}.get(provider)
         chosen = self._recipe_transcription(self._resolve_recipe(self._recipe_key))
-        model_label, downloaded = self._model_state(chosen["model"])
+        model_label, downloaded = self._model_state(chosen["model"], chosen["language"], chosen["translate"])
         book_url = (cfg.book_lm_url or "").rstrip("/")
         main_url = (cfg.lm_studio_url or "").rstrip("/")
         return ReadinessFacts(

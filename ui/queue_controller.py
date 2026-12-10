@@ -73,6 +73,7 @@ class QueueController(QObject):
         """The recipe and transcription settings in force right now —
         *recipe_key*'s recipe when given, else the start screen's."""
         from utils import get_thread_count
+        from core.asr_engines import ASR_ENGINE_COHERE
         from core.glossary import recipe_whisper_terms
         from transcriber import _build_initial_prompt
 
@@ -94,6 +95,11 @@ class QueueController(QObject):
                 recipe_whisper_terms(recipe.params.get("vocabulary")) + (cfg.custom_vocabulary or []),
             ),
         }
+        if cfg.asr_engine == ASR_ENGINE_COHERE:
+            transcription.update(
+                cohere_variant=cfg.cohere_variant, cohere_transcript_mode=cfg.cohere_transcript_mode,
+                cohere_model_dir=cfg.cohere_model_dir,
+            )
         return queue_store.make_snapshot(recipe, transcription)
 
     # ------------------------------------------------------------ restart

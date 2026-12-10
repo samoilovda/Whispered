@@ -6,6 +6,7 @@ from PyQt6.QtCore import QObject, Qt, pyqtSignal
 
 from core import asr_engines
 from core.asr_engines import (
+    ASR_ENGINE_COHERE,
     ASR_ENGINE_WHISPER,
     clamp_timestamp as _clamp_timestamp,  # noqa: F401 (re-exported)
     group_words_into_segments as _group_words_into_segments,  # noqa: F401 (re-exported)
@@ -125,6 +126,7 @@ class TranscriptionWorker(BaseWorker):
         self.language_windows = language_windows
         self.long_pause_min_seconds = long_pause_min_seconds
         self.asr_engine = asr_engine
+        self._cohere_options: dict[str, str] | None = None
 
     def _on_error(self, msg: str) -> None:
         self.error.emit(msg)
@@ -132,6 +134,17 @@ class TranscriptionWorker(BaseWorker):
     def _execute(self) -> None:
         """Run the shared spawn pipeline and forward its events to Qt."""
         try:
+            cohere_options: dict[str, Any] = {}
+            if self.asr_engine == ASR_ENGINE_COHERE:
+                from config import get_config
+
+                cfg = get_config()
+                cohere_options = {
+                    "cohere_variant": cfg.cohere_variant,
+                    "cohere_transcript_mode": cfg.cohere_transcript_mode,
+                    "cohere_model_dir": cfg.cohere_model_dir,
+                    **(self._cohere_options or {}),
+                }
             result = run_transcription(
                 on_progress=self.progress.emit,
                 is_cancelled=self.is_cancelled,
@@ -149,6 +162,7 @@ class TranscriptionWorker(BaseWorker):
                 language_windows=self.language_windows,
                 min_pause_seconds=self.long_pause_min_seconds,
                 asr_engine=self.asr_engine,
+                **cohere_options,
             )
         except OperationCancelled:
             self.progress.emit(0, "Cancelling...")
@@ -198,6 +212,8 @@ class Transcriber:
         language_windows: Optional[bool] = None,
         long_pause_min_seconds: Optional[float] = None,
         asr_engine: Optional[str] = None,
+        *,
+        _cohere_options: dict[str, str] | None = None,
     ) -> Optional[TranscriptionWorker]:
         """
         Start a transcription job.
@@ -242,7 +258,7 @@ class Transcriber:
             )
             asr_engine = cfg.asr_engine if asr_engine is None else asr_engine
 
-        if not models_ready and not self.prepare_models(
+        if not models_ready and asr_engine != ASR_ENGINE_COHERE and not self.prepare_models(
             model_name, enable_diarization, asr_engine=asr_engine
         ):
             if on_error:
@@ -266,6 +282,7 @@ class Transcriber:
             long_pause_min_seconds=long_pause_min_seconds,
             asr_engine=asr_engine,
         )
+        worker._cohere_options = _cohere_options
 
         # Connect signals
         connection = (Qt.ConnectionType.DirectConnection,) if direct_callbacks else ()
@@ -303,6 +320,14 @@ class Transcriber:
             from utils import get_models_dir
 
             models_dir = get_models_dir()
+            if asr_engine == ASR_ENGINE_COHERE:
+                from config import get_config
+
+                cfg = get_config()
+                return asr_engines.has_local_model(
+                    model_name, asr_engine=asr_engine, models_dir=models_dir,
+                    cohere_variant=cfg.cohere_variant, cohere_model_dir=cfg.cohere_model_dir,
+                )
             if asr_engines.has_local_model(
                 model_name,
                 asr_engine=asr_engine,

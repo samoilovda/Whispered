@@ -1094,3 +1094,24 @@ def test_llm_steps_say_which_part_is_running(tmp_path, monkeypatch):
     assert reports[0] == (0, "Chapters (1 of 6)…")
     assert reports[1] == (16, "Titles (2 of 6)…")
     assert len(reports) == 6
+
+
+def test_recipe_diarize_keeps_cohere_transcript_offline_when_models_are_missing(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import diarizer
+
+    context = _context(tmp_path)
+    context.result.engine = "cohere-t2-mlx"
+    (tmp_path / "source.mp3").touch()
+    normal = Mock(side_effect=AssertionError("download-capable diarizer entered"))
+    monkeypatch.setattr(diarizer, "Diarizer", normal)
+    monkeypatch.setattr("core.paths.models_dir", lambda: tmp_path)
+    monkeypatch.setattr(diarizer._LocalDiarizer, "is_available", lambda self: True)
+    monkeypatch.setattr(diarizer._LocalDiarizer, "diarize", lambda self, *_a, **_kw: self.ensure_models())
+    progress = Mock()
+    context = dataclasses.replace(context, on_progress=progress)
+
+    assert STEP_REGISTRY["diarize"].make_runner(context)() is context.result
+    normal.assert_not_called()
+    assert any("skipping" in call.args[1].lower() for call in progress.call_args_list)

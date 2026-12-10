@@ -203,6 +203,7 @@ WHISPER_LANGUAGES = [
     ('es', 'Spanish'),
     ('fr', 'French'),
     ('de', 'German'),
+    ('el', 'Greek'),
     ('it', 'Italian'),
     ('pt', 'Portuguese'),
     ('ru', 'Russian'),

@@ -132,6 +132,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests_qt/ -q
   `docs/LIVE_COMPATIBILITY_MATRIX.ru.md`, `docs/LLM_PACKAGE.md` (LLM package
   format: `tools/llm_package.py`, `recording_pipeline.py`),
   `docs/ASR_ENGINES_2026-11.ru.md` (Whisper vs GigaAM on our recordings),
+  `docs/ASR_COHERE_2026-12.ru.md` (Cohere Transcribe 2 vs Whisper, EN/ES),
   `docs/release-notes/`.
 - In force: `docs/LLM_RESEARCH.ru.md` (see triggers); `docs/AUDIT_2026-11-04.ru.md`
   (open defects); open plans — read when the task touches their area:

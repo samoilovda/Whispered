@@ -255,3 +255,32 @@ def test_every_offered_whisper_model_has_a_verified_manifest_entry():
         entry = whisper_entry(key)
         assert entry is not None, key
         assert entry.size_bytes and len(entry.sha256) == 64, key
+
+
+def test_cohere_2b_bundle_keeps_64bit_progress_through_qthread(monkeypatch, models_dir, process_events):
+    from core.asr_engines import ASR_ENGINE_COHERE, required_manifest_keys
+    from core.model_repository import ModelRepository
+    from ui.model_downloader import DownloadWorker
+
+    keys = required_manifest_keys("", asr_engine=ASR_ENGINE_COHERE, cohere_variant="cohere-t2")
+    size = sum(MANIFEST[key].size_bytes for key in keys)
+    target = models_dir / MANIFEST[keys[-1]].filename
+
+    def ensure_bundle(_self, bundle_keys, *, progress, cancel):
+        assert bundle_keys == keys and not cancel()
+        progress(size - 5, size)
+        progress(size, size)
+        return [target]
+
+    monkeypatch.setattr(ModelRepository, "ensure_bundle", ensure_bundle)
+    progress = []
+    results = []
+    worker = DownloadWorker("", str(target), manifest_keys=keys, models_dir=str(models_dir))
+    worker.progress.connect(lambda done, total: progress.append((done, total)))
+    worker.finished.connect(lambda success, detail: results.append((success, detail)))
+    worker.start()
+    assert worker.wait(2000)
+    process_events()
+    assert size > 2**31
+    assert progress == [(size - 5, size), (size, size)]
+    assert results == [(True, str(target))]
