@@ -465,10 +465,10 @@ def test_cohere_sets_mlx_device_before_load(runtime, local_bundle, use_gpu):
 
 def test_readme_installs_release_mlx_audio_pin_for_arm64_build():
     root = Path(__file__).resolve().parents[1]
-    release = (root / ".github/workflows/release.yml").read_text()
+    release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
     pin = re.search(r"\bmlx-audio==[\d.]+", release)
     assert pin is not None
-    building = (root / "README.md").read_text().split("## Building", 1)[1]
+    building = (root / "README.md").read_text(encoding="utf-8").split("## Building", 1)[1]
     prerequisite = building.split(".venv/bin/python build.py", 1)[0]
     assert "Apple Silicon" in prerequisite
     assert re.search(rf"pip install [^\n]*{re.escape(pin[0])}\b", prerequisite)
