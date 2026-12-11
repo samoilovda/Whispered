@@ -1,5 +1,5 @@
 #define MyAppName "Whispered"
-#define MyAppVersion "0.16.1"
+#define MyAppVersion "0.20.0"
 #define MyAppPublisher "Whispered"
 #define MyAppExeName "Whispered.exe"
 

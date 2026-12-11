@@ -31,6 +31,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.20.0" date="2026-12-12">
+      <description>
+        <p>Russian speech is now transcribed with GigaAM v4 automatically when its model is downloaded (more accurate and about 3x faster than Whisper); other languages stay on Whisper. Adds Cohere Transcribe 2 as an optional engine on Apple Silicon and a headless command-line interface.</p>
+      </description>
+    </release>
     <release version="0.16.1" date="2026-12-02">
       <description>
         <p>Fixes 0.16.0: the long-pause protection now also works for MP3 files and WAV files that are not 16 kHz mono, so long recordings no longer stop being transcribed after a long silence.</p>
