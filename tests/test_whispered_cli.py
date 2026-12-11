@@ -254,3 +254,30 @@ def test_signal_reaps_spawn_child(fake_engine_command, tmp_path, signum):
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=10)
+
+
+@pytest.mark.parametrize(
+    ("language", "present", "download", "expected", "fetched"),
+    [
+        ("auto", True, False, "whisper", False),   # Whisper still detects the language
+        ("ru", True, False, "gigaam-v4", False),   # explicit Russian needs only GigaAM
+        ("ru", False, False, "whisper", False),    # missing GigaAM: Whisper, with a hint
+        ("ru", False, True, "gigaam-v4", True),    # --download fetches GigaAM
+        ("auto", False, True, "whisper", True),
+        ("es", False, True, "whisper", False),     # other languages never need GigaAM
+    ],
+)
+def test_auto_engine_prepares_gigaam_for_russian(
+    isolated_cli, monkeypatch, language, present, download, expected, fetched,
+):
+    prepared = []
+    messages = []
+    monkeypatch.setattr(whispered_cli, "has_local_model", lambda *_a, **_kw: present)
+    monkeypatch.setattr(whispered_cli, "_prepare_models", lambda model, engine, *a, **kw: prepared.append(engine))
+    engine = whispered_cli._prepare_auto_engine(
+        "tiny", language, isolated_cli, download, lambda _pct, msg: messages.append(msg), lambda: False,
+    )
+    assert engine == expected
+    assert (prepared == ["gigaam-v4"]) is fetched
+    if not present and not download and language == "ru":
+        assert any("--download" in message for message in messages)

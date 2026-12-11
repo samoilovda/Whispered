@@ -49,7 +49,10 @@ SAMPLE_RATE = 16_000
 ASR_ENGINE_WHISPER = "whisper"
 ASR_ENGINE_GIGAAM_V4 = "gigaam-v4"
 ASR_ENGINE_COHERE = "cohere-t2"
-VALID_ASR_ENGINES = frozenset({ASR_ENGINE_WHISPER, ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_COHERE})
+# Automatic choice: GigaAM v4 for Russian speech when its model is on disk,
+# Whisper for everything else (other languages, translation, missing model).
+ASR_ENGINE_AUTO = "auto"
+VALID_ASR_ENGINES = frozenset({ASR_ENGINE_AUTO, ASR_ENGINE_WHISPER, ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_COHERE})
 
 # Concrete runtime backend identifiers stored on TranscriptionResult.engine
 BACKEND_WHISPER_CPP = "whisper.cpp"
@@ -71,6 +74,10 @@ _PHRASE_MAX_WORDS = 14
 GIGAAM_FALLBACK_LANG_MESSAGE = "GigaAM v4 supports only ru/en, falling back to Whisper"
 GIGAAM_FALLBACK_TRANSLATE_MESSAGE = "GigaAM v4 does not support translation, falling back to Whisper"
 GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE = "GigaAM v4 unavailable, falling back to Whisper"
+GIGAAM_AUTO_MODEL_MISSING_MESSAGE = (
+    "GigaAM v4 model is not downloaded, transcribing Russian with Whisper"
+)
+GIGAAM_AUTO_SELECTED_MESSAGE = "Russian speech: transcribing with GigaAM v4"
 COHERE_FALLBACK_LANG_MESSAGE = "Cohere Transcribe 2 does not support this language, falling back to Whisper"
 COHERE_FALLBACK_TRANSLATE_MESSAGE = "Cohere Transcribe 2 does not support translation, falling back to Whisper"
 COHERE_FALLBACK_PLATFORM_MESSAGE = "Cohere Transcribe 2 requires Apple Silicon macOS, falling back to Whisper"
@@ -166,6 +173,17 @@ def select_backend(
     notices: list[str] = []
     whisper_backend = BACKEND_WHISPER_CPP
 
+    if asr_engine == ASR_ENGINE_AUTO:
+        # Language "auto" starts on Whisper: the pipeline detects the language
+        # and switches to GigaAM v4 only for confidently Russian speech
+        # (see auto_prefers_gigaam).
+        lang_norm = (language or "auto").strip().lower()
+        if translate or lang_norm != "ru":
+            return whisper_backend, notices
+        if not has_local_model("", asr_engine=ASR_ENGINE_GIGAAM_V4, models_dir=models_dir):
+            return whisper_backend, [GIGAAM_AUTO_MODEL_MISSING_MESSAGE]
+        return BACKEND_GIGAAM_V4, notices
+
     if asr_engine == ASR_ENGINE_GIGAAM_V4:
         if translate:
             notices.append(GIGAAM_FALLBACK_TRANSLATE_MESSAGE)
@@ -190,6 +208,24 @@ def select_backend(
         return BACKEND_COHERE_MLX, notices
 
     return whisper_backend, notices
+
+
+def auto_prefers_gigaam(
+    asr_engine: str, language: str, confidence: float, uncertain: bool, *, translate: bool = False,
+) -> bool:
+    """Whether an auto-detected *language* should switch auto mode to GigaAM v4.
+
+    Only confidently detected Russian qualifies: an uncertain or low-confidence
+    detection keeps Whisper, which handles any language.
+    """
+    return (
+        asr_engine == ASR_ENGINE_AUTO
+        and not translate
+        and (language or "").strip().lower() == "ru"
+        and not uncertain
+        and math.isfinite(confidence)
+        and confidence >= _LANGUAGE_CONFIDENCE_MIN
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -704,7 +740,8 @@ class GigaamV4Engine:
         if seg is None or not seg.text.strip():
             return "ru", 0.5, True
         lang, conf = _infer_ru_or_en_from_text(seg.text)
-        return lang, conf, conf < 0.65
+        # Latin script may be any Latin-alphabet language, not only English.
+        return lang, conf, conf < _LANGUAGE_CONFIDENCE_MIN or lang != "ru"
 
     def transcribe_slice(
         self,

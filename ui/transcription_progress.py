@@ -21,6 +21,8 @@ from core.asr_engines import (
     COHERE_FALLBACK_PLATFORM_MESSAGE,
     COHERE_FALLBACK_RUNTIME_MESSAGE,
     COHERE_FALLBACK_TRANSLATE_MESSAGE,
+    GIGAAM_AUTO_MODEL_MISSING_MESSAGE,
+    GIGAAM_AUTO_SELECTED_MESSAGE,
 )
 from core.i18n import tr
 from core.transcribe_pipeline import COHERE_SPEAKER_MODELS_SKIPPED
@@ -60,6 +62,8 @@ def localized_progress(message: str) -> str:
         "GigaAM v4 supports only ru/en, falling back to Whisper": "progress_gigaam_fallback_lang",
         "GigaAM v4 does not support translation, falling back to Whisper": "progress_gigaam_fallback_translate",
         "GigaAM v4 unavailable, falling back to Whisper": "progress_gigaam_fallback_unavailable",
+        GIGAAM_AUTO_MODEL_MISSING_MESSAGE: "progress_gigaam_auto_model_missing",
+        GIGAAM_AUTO_SELECTED_MESSAGE: "progress_gigaam_auto_selected",
         "Word timestamps unavailable for this engine, using whisper.cpp": "progress_cut_fallback_whisper_cpp",
         **COHERE_FALLBACK_KEYS,
     }

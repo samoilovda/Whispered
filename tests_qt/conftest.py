@@ -183,3 +183,20 @@ def _empty_persistent_queue():
             store.queue_remove(row["id"])
     except Exception:  # noqa: BLE001 - tests that replace the store are unaffected
         pass
+
+
+
+@pytest.fixture(autouse=True)
+def _no_gigaam_download_offer(request, monkeypatch):
+    """Auto mode offers the GigaAM v4 download before a run when the model is
+    missing, and that ``QMessageBox.question`` would block a test. Tests of
+    the offer itself opt out with ``pytestmark = pytest.mark.gigaam_offer``."""
+    if request.node.get_closest_marker("gigaam_offer"):
+        return
+    from ui.main_window import MainWindow
+
+    monkeypatch.setattr(MainWindow, "_offer_gigaam_for_auto", lambda self, requests: None)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "gigaam_offer: run the real GigaAM v4 download offer")
