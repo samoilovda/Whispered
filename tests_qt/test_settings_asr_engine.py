@@ -109,3 +109,28 @@ def test_auto_engine_is_the_default_and_listed_first(make_dialog):
     assert dlg._engine_combo.currentData() == "auto"
     assert dlg._save_values() is True
     assert dlg._cfg.asr_engine == "auto"
+
+
+def test_gigaam_download_button_starts_the_bundle_download(make_dialog, monkeypatch):
+    from PyQt6.QtWidgets import QPushButton
+
+    from core.asr_engines import ASR_ENGINE_GIGAAM_V4, required_manifest_keys
+    from core.i18n import tr
+
+    started = []
+
+    class FakeDownloader:
+        def __init__(self, name, parent=None, manifest_keys=None, **_kw):
+            started.append((name, list(manifest_keys or [])))
+
+        def start_download(self):
+            pass
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr("ui.model_downloader.ModelDownloaderDialog", FakeDownloader)
+    dlg = make_dialog()
+    button = next(b for b in dlg.findChildren(QPushButton) if b.text() == tr("settings_gigaam_download"))
+    button.click()
+    assert started == [("GigaAM v4", required_manifest_keys("", asr_engine=ASR_ENGINE_GIGAAM_V4))]

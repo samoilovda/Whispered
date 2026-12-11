@@ -505,6 +505,10 @@ class SettingsDialog(QDialog):
         self._engine_hint.setProperty("size", "small")
         self._engine_hint.setWordWrap(True)
         layout.addRow(self._engine_hint)
+        gigaam_download = QPushButton()
+        self._tt(gigaam_download, "settings_gigaam_download")
+        gigaam_download.clicked.connect(self._download_gigaam)
+        layout.addRow(gigaam_download)
 
         self._cohere_variant_combo = QComboBox()
         self._combo_from(self._cohere_variant_combo, lambda: [(label, key) for key, label in cohere_variant_options()])
@@ -1142,6 +1146,15 @@ class SettingsDialog(QDialog):
         from ui.ai_profiles_dialog import AiProfilesDialog
 
         AiProfilesDialog(self).exec()
+
+    def _download_gigaam(self) -> None:
+        from core.asr_engines import ASR_ENGINE_GIGAAM_V4, required_manifest_keys
+        from ui.model_downloader import ModelDownloaderDialog
+
+        keys = required_manifest_keys("", asr_engine=ASR_ENGINE_GIGAAM_V4)
+        dialog = ModelDownloaderDialog("GigaAM v4", parent=self, manifest_keys=keys)
+        dialog.start_download()
+        dialog.exec()
 
     def _download_vad(self) -> None:
         from core.model_manifest import VAD_MODEL_KEY

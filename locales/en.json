@@ -172,6 +172,7 @@
   "settings_cohere_mode_clean": "Clean",
   "settings_cohere_mode_verbatim": "Verbatim",
   "settings_asr_engine_hint": "Automatic — GigaAM v4 for Russian speech when downloaded, Whisper for other languages and translation. GigaAM v4 — more accurate and faster on Russian, ru/en only",
+  "settings_gigaam_download": "Download GigaAM v4 for Russian (about 950 MB)",
   "settings_default_model": "Default model:",
   "settings_default_language": "Default language:",
   "settings_performance": "Performance mode:",
