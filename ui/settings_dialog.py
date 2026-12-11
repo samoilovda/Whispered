@@ -482,7 +482,7 @@ class SettingsDialog(QDialog):
             combo.setEnabled(supported)
 
     def _build_transcription_tab(self) -> QWidget:
-        from core.asr_engines import ASR_ENGINE_COHERE, ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_WHISPER
+        from core.asr_engines import ASR_ENGINE_AUTO, ASR_ENGINE_COHERE, ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_WHISPER
         from ui.option_labels import cohere_variant_options
 
         tab = QWidget()
@@ -492,6 +492,7 @@ class SettingsDialog(QDialog):
 
         self._engine_combo = QComboBox()
         self._combo_items(self._engine_combo, [
+            ("settings_asr_engine_auto", ASR_ENGINE_AUTO),
             ("settings_asr_engine_whisper", ASR_ENGINE_WHISPER),
             ("settings_asr_engine_gigaam_v4", ASR_ENGINE_GIGAAM_V4),
             ("settings_asr_engine_cohere", ASR_ENGINE_COHERE),
@@ -902,7 +903,7 @@ class SettingsDialog(QDialog):
         cfg.source_folder = self._source_folder_edit.text().strip()
 
         # Transcription
-        cfg.asr_engine = self._engine_combo.currentData() or "whisper"
+        cfg.asr_engine = self._engine_combo.currentData() or "auto"
         cfg.cohere_variant = self._cohere_variant_combo.currentData() or "cohere-t2-nano"
         cfg.cohere_transcript_mode = self._cohere_mode_combo.currentData() or "clean"
         cfg.default_model = self._model_combo.currentData() or "large-v3-turbo"

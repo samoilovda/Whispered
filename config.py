@@ -34,7 +34,7 @@ _keyring_state: dict[str, str] = {}
 
 # Current schema version written to config.json under "schema_version".
 # Increment when load() gains a new migration step.
-_CURRENT_SCHEMA_VERSION = 1
+_CURRENT_SCHEMA_VERSION = 2
 
 # Allowed enum values for validated fields.
 _VALID_PROVIDERS = frozenset({"lmstudio", "openai", "anthropic"})
@@ -45,7 +45,7 @@ _VALID_TEXT_SCALES = frozenset({100, 125, 150, 200})
 _VALID_PERFORMANCE_MODES = frozenset({"efficiency", "balanced", "performance"})  # utils.PERFORMANCE_MODES
 _VALID_FPS = frozenset({24, 25, 30, 60})
 _VALID_UI_LANGUAGES = frozenset({"auto", "en", "ru"})
-_VALID_ASR_ENGINES = frozenset({"whisper", "gigaam-v4", "cohere-t2"})
+_VALID_ASR_ENGINES = frozenset({"auto", "whisper", "gigaam-v4", "cohere-t2"})
 _VALID_COHERE_VARIANTS = frozenset({"cohere-t2-nano", "cohere-t2"})
 _VALID_COHERE_TRANSCRIPT_MODES = frozenset({"clean", "verbatim"})
 
@@ -85,7 +85,11 @@ class Config:
     video_drop_frame: bool = False        # DF timecode (only meaningful for 30/60 == 29.97/59.94)
 
     # Transcription defaults (used by settings dialog)
-    asr_engine: str = "whisper"          # "whisper" | "gigaam-v4" | "cohere-t2"
+    # "auto" (GigaAM v4 for Russian when downloaded, else Whisper) |
+    # "whisper" | "gigaam-v4" | "cohere-t2"
+    asr_engine: str = "auto"
+    # The user said "No" to downloading GigaAM v4 for auto mode: don't ask again.
+    gigaam_auto_offer_declined: bool = False
     default_model: str = "large-v3-turbo-q5_0"
     default_language: str = "auto"
     performance_mode: str = "balanced"
@@ -459,6 +463,12 @@ class Config:
                     filtered_data["last_recipe"] = "meeting_notes"
                 else:
                     filtered_data["last_recipe"] = "transcript_only"
+
+            # Schema 2: "whisper" was the only default before the automatic
+            # engine choice existed and could not be told apart from a
+            # deliberate choice, so old configs move to "auto".
+            if int(data.get("schema_version", 0) or 0) < 2 and filtered_data.get("asr_engine") == "whisper":
+                filtered_data["asr_engine"] = "auto"
 
             instance = cls(**filtered_data)
             warnings = instance.validate()

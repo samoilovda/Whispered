@@ -36,6 +36,22 @@ def _git_commit() -> str:
         return ""
 
 
+def _engine_from_config(asr_engine: str, language: str) -> str:
+    """Map Config.asr_engine onto this tool's engines.
+
+    "auto" means GigaAM v4 for Russian when its model is on disk; engines
+    this tool does not run (Cohere) fall back to Whisper.
+    """
+    if asr_engine == "auto":
+        if (language or "").strip().lower() == "ru":
+            from core.asr_engines import ASR_ENGINE_GIGAAM_V4, has_local_model
+
+            if has_local_model("", asr_engine=ASR_ENGINE_GIGAAM_V4):
+                return "gigaam-v4"
+        return DEFAULT_ENGINE
+    return asr_engine if asr_engine in ("whisper", "gigaam", "gigaam-v4") else DEFAULT_ENGINE
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("source", help="Zoom recording folder (or any file in it), or a single media file")
@@ -84,7 +100,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     from config import get_config
 
     cfg = get_config()  # read only: never saved from here
-    engine = args.engine or cfg.asr_engine or DEFAULT_ENGINE
+    engine = args.engine or _engine_from_config(cfg.asr_engine, args.language)
     prompt = None if args.no_prompt or engine != "whisper" else whisper_prompt()
     options = PipelineOptions(
         engine=engine, whisper_model=args.model, language=args.language,

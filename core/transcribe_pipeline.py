@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 from core import asr_engines
 from core.asr_engines import (
     ASR_ENGINE_COHERE,
+    ASR_ENGINE_GIGAAM_V4,
     ASR_ENGINE_WHISPER,
     BACKEND_COHERE_MLX,
     BACKEND_GIGAAM_V4,
@@ -29,6 +30,8 @@ from core.asr_engines import (
     COHERE_FALLBACK_MODEL_MESSAGE,
     COHERE_LANGUAGES,
     CUT_FALLBACK_WHISPER_CPP_MESSAGE,
+    GIGAAM_AUTO_MODEL_MISSING_MESSAGE,
+    GIGAAM_AUTO_SELECTED_MESSAGE,
     GIGAAM_FALLBACK_LANG_MESSAGE,
     GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE,
     GIGAAM_V4_LANGUAGES,
@@ -358,6 +361,7 @@ def _run_transcription_process(
             started = time.monotonic()
             detection_failed = False
             uncertain = False
+            confidence = 0.0
             try:
                 detected_lang, confidence, uncertain = engine.detect_language(
                     audio_path, language_windows=language_windows
@@ -391,7 +395,27 @@ def _run_transcription_process(
                 else:
                     q.put(('progress', 16, COHERE_FALLBACK_LANG_MESSAGE))
 
-            if engine.name == BACKEND_GIGAAM_V4 and resolved_language.lower() not in GIGAAM_V4_LANGUAGES:
+            if not detection_failed and asr_engines.auto_prefers_gigaam(
+                asr_engine, resolved_language, confidence, uncertain, translate=translate,
+            ):
+                if asr_engines.has_local_model("", asr_engine=ASR_ENGINE_GIGAAM_V4, models_dir=models_dir):
+                    q.put(('progress', 16, GIGAAM_AUTO_SELECTED_MESSAGE))
+                    # Release Whisper's weights before loading GigaAM v4;
+                    # _load_backend falls back to Whisper if it fails.
+                    engine = None
+                    engine = _load_backend(BACKEND_GIGAAM_V4)
+                    if engine is None:
+                        return
+                else:
+                    q.put(('progress', 16, GIGAAM_AUTO_MODEL_MISSING_MESSAGE))
+
+            # GigaAM v4 knows only ru/en. Its own script probe (no Whisper
+            # weights on disk) cannot tell English from other Latin-script
+            # languages, so a doubtful non-Russian result goes to Whisper too.
+            doubtful_non_russian = (detection_failed or uncertain) and resolved_language.lower() != "ru"
+            if engine.name == BACKEND_GIGAAM_V4 and (
+                resolved_language.lower() not in GIGAAM_V4_LANGUAGES or doubtful_non_russian
+            ):
                 logger.info(
                     "Auto-detected language %r is not supported by GigaAM v4; falling back to Whisper",
                     resolved_language,

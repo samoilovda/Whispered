@@ -17,6 +17,7 @@ from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Callable
 
 from core.asr_engines import (
+    ASR_ENGINE_AUTO,
     ASR_ENGINE_COHERE,
     ASR_ENGINE_GIGAAM_V4,
     ASR_ENGINE_WHISPER,
@@ -78,8 +79,9 @@ def _parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--model", type=_model_name, help="Whisper model name, including for detection and fallback")
     transcribe.add_argument("--language", choices=sorted(COHERE_LANGUAGES | {"ru", "auto"}),
                             help="recognition language (default: Config)")
-    transcribe.add_argument("--engine", choices=(ASR_ENGINE_WHISPER, ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_COHERE),
-                            help="recognition engine (default: Config)")
+    transcribe.add_argument("--engine", choices=(ASR_ENGINE_AUTO, ASR_ENGINE_WHISPER, ASR_ENGINE_GIGAAM_V4, ASR_ENGINE_COHERE),
+                            help="recognition engine (default: Config); auto uses GigaAM v4 for Russian "
+                                 "when it is downloaded (--download fetches it) and Whisper otherwise")
     transcribe.add_argument("--diarize", action="store_true", help="assign speakers offline")
     transcribe.add_argument("--speakers", type=_positive_int, help="exact speaker count, implies --diarize")
     transcribe.add_argument("--threads", type=_positive_int, help="CPU threads (default: Config performance mode)")
@@ -189,6 +191,8 @@ def _transcribe(
             preparation_engine = ASR_ENGINE_WHISPER
         elif language.strip().lower() == "auto":
             _prepare_models(model, ASR_ENGINE_WHISPER, directory, False, args.download, progress, cancelled)
+    if engine == ASR_ENGINE_AUTO:
+        preparation_engine = _prepare_auto_engine(model, language, directory, args.download, progress, cancelled)
     _prepare_models(
         model, preparation_engine, directory, diarize, args.download, progress, cancelled,
         cohere_variant=cfg.cohere_variant, cohere_model_dir=cfg.cohere_model_dir,
@@ -223,6 +227,26 @@ def _transcribe(
 
                 message = tr(fallback.event[1], **fallback.event[2])
             raise type(fallback)((fallback.event[0], f"Cohere failed to load: {reason}. {message}")) from fallback
+
+
+def _prepare_auto_engine(
+    model: str, language: str, directory: Path, download: bool, progress: Progress, cancelled: Cancelled,
+) -> str:
+    """Models for auto mode: GigaAM v4 for Russian, Whisper for detection and the rest.
+
+    Returns the engine whose models the caller still has to prepare.
+    """
+    lang = language.strip().lower()
+    if lang not in ("auto", "ru"):
+        return ASR_ENGINE_WHISPER
+    if not has_local_model("", asr_engine=ASR_ENGINE_GIGAAM_V4, models_dir=directory):
+        if download:
+            _prepare_models("", ASR_ENGINE_GIGAAM_V4, directory, False, True, progress, cancelled)
+        else:
+            progress(0, "GigaAM v4 is not downloaded: Russian goes to Whisper (add --download to fetch it)")
+            return ASR_ENGINE_WHISPER
+    # An explicit "ru" needs only GigaAM; "auto" also needs Whisper to detect.
+    return ASR_ENGINE_GIGAAM_V4 if lang == "ru" else ASR_ENGINE_WHISPER
 
 
 def _inventory(cfg: Config) -> dict[str, Any]:
@@ -279,6 +303,9 @@ def _doctor(report: dict[str, Any], cfg: Config) -> int:
     }
     engines = report["engines"]
     engine = _configured_engine(cfg)
+    if engine == ASR_ENGINE_AUTO:
+        # Whisper is required (detection, other languages); GigaAM is optional.
+        engine = ASR_ENGINE_WHISPER
     selected = engines[engine]
     speakers = engines["diarization"]
     model = {ASR_ENGINE_COHERE: cfg.cohere_variant, ASR_ENGINE_GIGAAM_V4: GIGAAM_V4_MODEL_ID}.get(

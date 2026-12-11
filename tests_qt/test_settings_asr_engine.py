@@ -34,7 +34,7 @@ def test_engine_combo_defaults_and_hint_present(make_dialog):
     i18n.load_locale("ru")
     dlg = make_dialog()
 
-    assert dlg._engine_combo.currentData() == "whisper"
+    assert dlg._engine_combo.currentData() == "auto"
     assert dlg._engine_combo.findData("gigaam-v4") >= 0
     assert "ru/en" in dlg._engine_hint.text()
     assert not hasattr(dlg, "_mlx_chk")
@@ -100,3 +100,12 @@ def test_cohere_option_disabled_with_localized_reason(make_dialog, monkeypatch):
     assert not dialog._engine_combo.model().item(index).isEnabled()
     assert dialog._engine_combo.itemText(index) == tr("settings_cohere_unavailable")
     assert not dialog._cohere_variant_combo.isEnabled()
+
+
+def test_auto_engine_is_the_default_and_listed_first(make_dialog):
+    dlg = make_dialog()
+
+    assert dlg._engine_combo.itemData(0) == "auto"
+    assert dlg._engine_combo.currentData() == "auto"
+    assert dlg._save_values() is True
+    assert dlg._cfg.asr_engine == "auto"

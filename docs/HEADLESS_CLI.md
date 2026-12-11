@@ -7,6 +7,7 @@ needed for inputs other than 16 kHz mono PCM WAV.
 ```sh
 python -m whispered_cli models
 python -m whispered_cli doctor
+python -m whispered_cli transcribe recording.wav --engine auto --language auto --download
 python -m whispered_cli transcribe recording.wav --engine whisper --model tiny --language auto --quiet
 python -m whispered_cli transcribe recording.mp4 --engine gigaam-v4 --language ru --diarize --speakers 2 --out transcript.json
 python -m whispered_cli transcribe recording.wav --engine cohere-t2 --language es --download
@@ -23,6 +24,13 @@ from the existing verified model manifest. GigaAM can use an already installed
 Whisper model as a fallback. `--speakers` enables diarization and specifies an
 exact speaker count. With `--diarize` alone, the configured count is used,
 which defaults to automatic detection.
+
+`--engine auto` (the default for new and pre-0.17 configurations) uses GigaAM
+v4 for Russian speech and Whisper for everything else. With `--language auto`
+the Whisper model detects the language first; only a confident `ru`
+(probability ≥ 0.65) switches to GigaAM. Translation always stays on Whisper.
+If GigaAM v4 is not downloaded, Russian goes to Whisper with a progress note;
+add `--download` to fetch GigaAM v4 (~950 MB) as well.
 
 Cohere Transcribe 2 runs on Apple Silicon macOS. Set the variant and mode in
 Settings or through `cohere_variant` and `cohere_transcript_mode` in the existing

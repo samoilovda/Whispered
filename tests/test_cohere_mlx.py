@@ -233,7 +233,7 @@ def test_config_load_and_validation(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "CONFIG_FILE", path)
     path.write_text('{"unknown_field": true}')
     default = config.Config.load()
-    assert (default.asr_engine, default.cohere_variant, default.cohere_transcript_mode) == ("whisper", NANO, "clean")
+    assert (default.asr_engine, default.cohere_variant, default.cohere_transcript_mode) == ("auto", NANO, "clean")
     assert default.cohere_model_dir == "" and not hasattr(default, "unknown_field")
     valid = config.Config(asr_engine=asr.ASR_ENGINE_COHERE, cohere_variant=FULL, cohere_transcript_mode="verbatim")
     assert valid.validate() == []

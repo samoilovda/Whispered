@@ -475,7 +475,7 @@ def test_config_asr_engine_defaults_and_validation():
     from config import Config
 
     cfg = Config()
-    assert cfg.asr_engine == "whisper"
+    assert cfg.asr_engine == "auto"
     assert not hasattr(cfg, "whisper_use_mlx")
     assert cfg.validate() == []
 

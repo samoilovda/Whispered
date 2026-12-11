@@ -2664,6 +2664,7 @@ class MainWindow(QMainWindow):
         )
 
         cfg = get_config()
+        self._offer_gigaam_for_auto(requests)
         cohere_ready: dict[tuple[str, str], bool] = {}
         prepared: set[tuple[str, str]] = set()
         for model, engine, language, translate, bundle in requests:
@@ -2699,6 +2700,39 @@ class MainWindow(QMainWindow):
                 return False
             prepared.add((model, engine))
         return True
+
+    def _offer_gigaam_for_auto(
+        self, requests: list[tuple[str, str, str, bool, tuple[str, str] | None]],
+    ) -> None:
+        """Offer the GigaAM v4 download once when auto mode could use it.
+
+        Auto mode transcribes Russian with GigaAM v4 only when its model is on
+        disk. "No" is remembered (``Config.gigaam_auto_offer_declined``); the
+        run then goes on with Whisper and the progress line says so.
+        """
+        from core.asr_engines import ASR_ENGINE_AUTO, ASR_ENGINE_GIGAAM_V4
+
+        cfg = get_config()
+        if cfg.gigaam_auto_offer_declined:
+            return
+        if not any(
+            engine == ASR_ENGINE_AUTO and not translate and (language or "auto").strip().lower() in ("auto", "ru")
+            for _, engine, language, translate, _ in requests
+        ):
+            return
+        if Transcriber.prepare_models("", asr_engine=ASR_ENGINE_GIGAAM_V4):
+            return
+        answer = QMessageBox.question(
+            self, tr("settings_asr_engine_gigaam_v4"), tr("download_gigaam_auto_offer"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            # A failed or cancelled download just leaves Whisper in charge.
+            self._ensure_asr_model("", ASR_ENGINE_GIGAAM_V4)
+        else:
+            cfg.gigaam_auto_offer_declined = True
+            cfg.save()
 
     def _asr_busy_label(self) -> str:
         """Who holds the whisper model, "" when nobody (OperationController)."""
@@ -2767,6 +2801,7 @@ class MainWindow(QMainWindow):
         """Handle progress updates with ETA calculation."""
         from core.asr_engines import (
             CUT_FALLBACK_WHISPER_CPP_MESSAGE,
+            GIGAAM_AUTO_MODEL_MISSING_MESSAGE,
             GIGAAM_FALLBACK_LANG_MESSAGE,
             GIGAAM_FALLBACK_TRANSLATE_MESSAGE,
             GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -2782,6 +2817,7 @@ class MainWindow(QMainWindow):
             GIGAAM_FALLBACK_LANG_MESSAGE,
             GIGAAM_FALLBACK_TRANSLATE_MESSAGE,
             GIGAAM_FALLBACK_UNAVAILABLE_MESSAGE,
+            GIGAAM_AUTO_MODEL_MISSING_MESSAGE,
             CUT_FALLBACK_WHISPER_CPP_MESSAGE,
         ):
             show_toast(self, localized_progress(message), kind="warning")
