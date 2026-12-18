@@ -23,20 +23,12 @@ Offline-first PyQt6 transcription app. These rules apply to every change.
 
 ## Layers
 
-- `main.py` — entry: QApplication, theme, locale, frozen-runtime setup.
-- `domain/` — Qt-free DTOs and pure logic (`Segment`, `Word`,
-  `TranscriptionResult` in `domain/transcription.py`).
-- `application/` — Qt-free coordination of UI and engines: job engine, step
-  registry, export/readiness decisions, multi-call history writes.
-- `infrastructure/` — IO adapters; `persistence/artifact_store.py` writes every
-  generator's provenance manifest.
-- `ui/` — PyQt6 widgets, flow controllers; `core/` — workers, LLM clients,
-  history (SQLite+FTS5), i18n, model downloads.
-- Root engines — `transcriber.py` (whisper.cpp in a spawn child), `diarizer.py`,
-  `article_generator.py`, `text_processor.py`, `batch_processor.py`,
-  `book_pipeline.py`. Keep `word_timestamps=False` in the default flow: `True`
-  glues Cyrillic words (`transcriber._group_words_into_segments`).
-- `covers/` — cover templates, QPainter renderer; `prompts/*.md` — LLM prompts.
+`domain/` (Qt-free DTOs, pure logic) → `application/` (Qt-free coordination,
+job engine) → `infrastructure/` (IO adapters) → `core/` (workers, LLM clients,
+history, i18n) → `ui/` (PyQt6). Root engines: `transcriber.py` (whisper.cpp in
+a spawn child), `diarizer.py`, `batch_processor.py`, `book_pipeline.py`.
+Keep `word_timestamps=False` in the default flow: `True` glues Cyrillic words
+(`transcriber._group_words_into_segments`).
 
 Import rules, enforced by `tests/test_layer_imports.py` and
 `tests/test_domain_transcription.py`:
@@ -56,17 +48,12 @@ Import rules, enforced by `tests/test_layer_imports.py` and
    - model downloads the user explicitly requested;
    - the optional user-keyed cloud provider on the YouTube tab
      (`core/ai_provider.py`; `Config.yt_provider` defaults to `lmstudio`);
-   - upload to the user's own YouTube channel (`core/youtube_oauth.py`,
-     `core/youtube_upload.py`, `application/youtube_autoupload.py`;
-     `Config.yt_publish_mode` defaults to `off`) only when the user presses the
-     publish dialog's button, presses "Upload" in File → YouTube upload queue
-     (`ui/youtube_queue_dialog.py`), or runs `tools/youtube_autoupload.py` —
-     only for packages queued on the wizard's last step; `--update` may push
-     their edited title, description and tags to already-uploaded videos;
-   - SSH copy of finished records whose video is on YouTube (cleaned text,
-     speaker transcript with the user's voice marked, YouTube package) to the
-     user's own server, only when `Config.hermes_push_target` is set (empty by
-     default) and `tools/hermes_push.py` runs (`application/hermes_push.py`).
+   - upload to the user's own YouTube channel, only on an explicit user
+     action (`Config.yt_publish_mode` defaults to `off`;
+     `docs/YOUTUBE_UPLOAD.ru.md`);
+   - SSH copy of finished records to the user's own server, only when
+     `Config.hermes_push_target` is set (empty by default) and
+     `tools/hermes_push.py` runs (`docs/HERMES_PUSH.md`).
 2. **Never block the UI.** Work over ~100 ms goes to a `QThread` (pattern:
    `core/base_worker.py`) or a separate process (pattern: `transcriber.py`).
    UI communication only via Qt signals.
@@ -85,9 +72,8 @@ Import rules, enforced by `tests/test_layer_imports.py` and
      stubs never start a thread.
 4. **Settings go through `Config`** (`config.py` dataclass). New fields get
    defaults; the loader drops unknown keys.
-5. **Code style.** CPython 3.11, type hints, docstrings matching neighbours,
-   logging via `core.logger.get_logger(__name__)`; `print()` only in standalone
-   CLI scripts (`build.py`, `tools/`).
+5. **Logging** via `core.logger.get_logger(__name__)`; `print()` only in
+   standalone CLI scripts (`build.py`, `tools/`, `whispered_cli.py`).
 6. **Platforms.** macOS is primary. Linux source installs are supported;
    `packaging/linux/` is a preview Fedora PyInstaller tarball (mic-only, no
    system-audio helper, no RPM/Flatpak, no `requirements-linux.lock`);
@@ -129,7 +115,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests_qt/ -q
 
 - Current: `README.md`, `ROADMAP.md`, `TESTING.md`, `docs/HERMES_PUSH.md`,
   `docs/YOUTUBE_UPLOAD.ru.md`, `docs/SYSTEM_CAPTURE_IPC.ru.md`,
-  `docs/LIVE_COMPATIBILITY_MATRIX.ru.md`, `docs/LLM_PACKAGE.md` (LLM package
+  `docs/LIVE_COMPATIBILITY_MATRIX.ru.md`, `docs/HEADLESS_CLI.md`
+  (`whispered_cli.py`), `docs/LLM_PACKAGE.md` (LLM package
   format: `tools/llm_package.py`, `recording_pipeline.py`),
   `docs/ASR_ENGINES_2026-11.ru.md` (Whisper vs GigaAM on our recordings),
   `docs/ASR_COHERE_2026-12.ru.md` (Cohere Transcribe 2 vs Whisper, EN/ES),
