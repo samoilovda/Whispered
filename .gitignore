@@ -14,6 +14,7 @@ __pycache__/
 # Virtual Environments
 # ========================================
 .venv/
+.venv-bench/
 venv/
 ENV/
 env/

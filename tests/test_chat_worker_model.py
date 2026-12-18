@@ -45,7 +45,7 @@ def test_no_config_field_is_read_by_a_name_it_does_not_have():
     unknown = []
     for path in root.glob("**/*.py"):
         rel = path.relative_to(root).as_posix()
-        if rel.startswith((".venv/", "tests", "docs/")):
+        if rel.startswith((".venv/", ".venv-bench/", "tests", "docs/")):
             continue
         for name in pattern.findall(path.read_text(encoding="utf-8")):
             if name not in fields:
