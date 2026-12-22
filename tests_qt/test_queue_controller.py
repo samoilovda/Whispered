@@ -225,3 +225,61 @@ def test_reorder_and_remove_are_stored(env):
     assert [i.source_path for i in queue_store.load_items()] == [files[2], files[0], files[1]]
     window.batch_panel._remove_item(0)
     assert len(queue_store.load_items()) == 2
+
+
+def test_without_history_the_transcripts_go_to_the_chosen_folder(env, monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QFileDialog
+
+    make, store, files, process_events = env
+    window = make()
+    config.get_config().history_enabled = False
+    window.batch_panel.add_files(files[:2])
+    started = []
+    monkeypatch.setattr(window, "_ensure_file_asr_models", lambda _r: True)
+    monkeypatch.setattr(window.batch_panel, "start_processing", lambda **_k: started.append(True))
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_a, **_k: "")
+    window._start_batch_processing()
+    assert not started                              # no folder, no hours of lost work
+
+    out = tmp_path / "texts"
+    out.mkdir()
+    (out / "a.txt").write_text("mine")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_a, **_k: str(out))
+    window._start_batch_processing()
+    assert started
+    _transcribe(window, 0, process_events, text="words of a")
+    assert (out / "a.txt").read_text() == "mine"
+    assert "words of a" in (out / "a (2).txt").read_text()
+    assert "words of a" in (out / "a (2).srt").read_text()
+    assert str(out) in window.batch_panel.processor.items[0].stage
+    assert store.count() == 0 and _states()["a.mp3"] == q.DONE
+
+
+def test_a_transcript_that_could_not_be_saved_is_kept_for_retry(env, tmp_path):
+    make, store, files, process_events = env
+    window = make()
+    config.get_config().history_enabled = False
+    window.batch_panel.add_files(files[:1])
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file, not a folder")
+    window.queue_controller.export_folder = str(blocked)
+    item = window.batch_panel.processor.items[0]
+    item.result = _result("kept")
+    _transcribe(window, 0, process_events, text="kept")
+    assert item.follow_up_error and _states()["a.mp3"] == q.FAILED
+
+    window.queue_controller.export_folder = str(tmp_path / "ok")
+    window.queue_controller.retry(0)
+    assert "kept" in (tmp_path / "ok" / "a.txt").read_text()
+    assert _states()["a.mp3"] == q.DONE
+
+
+def test_an_own_recording_from_the_queue_is_a_recorder_record(env, monkeypatch):
+    make, store, files, process_events = env
+    window = make()
+    monkeypatch.setattr("ui.queue_controller.is_own_recording", lambda p: p == files[0])
+    window.batch_panel.add_files(files[:2])
+    for index in range(2):
+        _transcribe(window, index, process_events)
+    assert {r.source_name: r.source_kind for r in store.list()} == {"a.mp3": "recorder", "b.mp3": "file"}

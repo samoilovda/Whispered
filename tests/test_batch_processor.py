@@ -257,6 +257,21 @@ class TestResultsAndExport:
         assert outcomes[0].path.endswith(".srt")
         assert written == [outcomes[0].path]
 
+    def test_export_all_never_replaces_a_file(self, tmp_path, monkeypatch):
+        """Same-named sources from two folders, and a file already there."""
+        monkeypatch.setitem(sys.modules, "exporters", types.SimpleNamespace(
+            export_result=lambda result, path, _fmt: open(path, "w").write(result)))
+        out = tmp_path / "out"
+        out.mkdir()
+        (out / "interview.txt").write_text("mine")
+        processor = BatchProcessor()
+        for name in ("a", "b"):
+            processor.append_item(BatchItem(
+                filepath=f"/{name}/interview.mp4", status=BatchStatus.COMPLETE, result=name))
+        assert all(o.success for o in processor.export_all(str(out)))
+        assert {p.name: p.read_text() for p in out.iterdir()} == {
+            "interview.txt": "mine", "interview (2).txt": "a", "interview (3).txt": "b"}
+
     def test_export_all_records_failure_in_outcome(self, media_files, tmp_path, monkeypatch):
         """R12: a failed export is no longer silently dropped."""
         processor = BatchProcessor()

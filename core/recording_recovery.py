@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from core.logger import get_logger
+from core.paths import data_dir
 
 logger = get_logger(__name__)
 
@@ -27,6 +28,15 @@ _BYTES_PER_SECOND = 32_000   # 16 kHz mono int16, the recorder's only format
 # A running recording is written ten times a second; a file touched more
 # recently than this may belong to another open copy of the app.
 _ACTIVE_SECONDS = 5.0
+
+
+def recordings_dir() -> Path:
+    """Where the app's own microphone recordings are kept."""
+    return data_dir() / "recordings"
+
+
+def is_own_recording(path: str | Path) -> bool:
+    return Path(path).parent == recordings_dir()
 
 
 def audio_bytes(path: str | Path) -> int:

@@ -2787,6 +2787,19 @@ class MainWindow(QMainWindow):
         busy = self.operations.asr_holder()
         return busy.label if busy is not None else ""
 
+    def _choose_batch_folder(self) -> bool:
+        """With the history off the queue has nowhere to keep its results:
+        ask for a folder first. False = the user cancelled, don't start."""
+        if get_config().history_enabled:
+            self.queue_controller.export_folder = ""
+            return True
+        folder = QFileDialog.getExistingDirectory(
+            self, tr("queue_choose_folder"), self.queue_controller.export_folder)
+        if not folder:
+            return False
+        self.queue_controller.export_folder = folder
+        return True
+
     def _start_batch_processing(self):
         """Start batch processing with current settings."""
         busy = self.operations.asr_holder()
@@ -2822,6 +2835,11 @@ class MainWindow(QMainWindow):
         if cfg.asr_engine != ASR_ENGINE_COHERE and not any(engine == ASR_ENGINE_COHERE for _, engine, _, _, _ in requests):
             requests = [(name, cfg.asr_engine, language, translate, None) for name in batch_models(items, model)]
         if not self._ensure_file_asr_models(requests):
+            self.batch_panel.finish_batch()
+            self.status_label.setText(tr("status_cancelled"))
+            return
+
+        if not self._choose_batch_folder():
             self.batch_panel.finish_batch()
             self.status_label.setText(tr("status_cancelled"))
             return

@@ -27,10 +27,11 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from application import queue_run, queue_store
 from application.launch_params import resolve_transcription
 from application.records import add_record_badges, save_new_record
-from batch_processor import BatchItem, BatchStatus
+from batch_processor import BatchItem, BatchStatus, free_stem
 from config import get_config
 from core.i18n import tr
 from core.logger import get_logger
+from core.recording_recovery import is_own_recording
 from domain import queue as q
 from ui.cover_view import default_render_params
 from ui.job_runner import JobRunner
@@ -51,6 +52,8 @@ class QueueController(QObject):
         super().__init__(host)
         self._host = host
         self._waiting: deque[tuple[BatchItem, Any]] = deque()   # (item, result) to run steps for
+        # Where transcripts go while the history is off (asked at Start).
+        self.export_folder = ""
         self._active: Optional[tuple[BatchItem, queue_run.FollowUp, JobRunner]] = None
         self._results: dict[int, Any] = {}   # queue_id -> TranscriptionResult for waiting items
 
@@ -140,14 +143,39 @@ class QueueController(QObject):
         item = self._item(index)
         if item is None or result is None:
             return
+        self._accept(item, result)
+
+    def _accept(self, item: BatchItem, result: Any) -> None:
         record_id = self._save_record(item, result)
         if record_id is None:
-            self._finish(item, q.DONE, note=tr("queue_no_record"))
+            # No record — the history is off or could not be written. The
+            # text goes to files instead: nothing else would keep it.
+            try:
+                path = self._export(item, result)
+            except Exception as exc:  # noqa: BLE001 - shown on the item, Retry saves again
+                logger.warning("Could not save the transcript of %s: %s", item.filepath, exc)
+                self._finish(item, q.FAILED, note=tr("queue_save_failed", error=str(exc)[:200]))
+                return
+            self._finish(item, q.DONE, note=tr("queue_saved_to", path=path))
             return
         if item.queue_id is not None:
             queue_store.set_state(item.queue_id, q.RUNNING, stage="steps", record_id=record_id)
         self.library_changed.emit()
         self._enqueue_steps(item, result, record_id)
+
+    def _export(self, item: BatchItem, result: Any) -> str:
+        """Write *result* as .txt and .srt next to each other; returns the
+        text file's path. Existing files are never replaced."""
+        from core.paths import output_dir
+        from exporters import export_result
+
+        folder = self.export_folder or str(output_dir() / "unsaved")
+        os.makedirs(folder, exist_ok=True)
+        stem = free_stem(folder, os.path.splitext(item.filename)[0], ("txt", "srt"))
+        path = os.path.join(folder, f"{stem}.txt")
+        export_result(result, path, "txt")
+        export_result(result, os.path.join(folder, f"{stem}.srt"), "srt")
+        return path
 
     def _on_item_error(self, index: int, error: str) -> None:
         item = self._item(index)
@@ -171,7 +199,7 @@ class QueueController(QObject):
             result, source_path=item.filepath,
             model=own.get("model_name") or "",
             speaker_names=getattr(result, "speaker_names", {}) or {},
-            source_kind="file",
+            source_kind="recorder" if is_own_recording(item.filepath) else "file",
         ) if cfg.history_enabled else None
 
     # ------------------------------------------------------------ steps side
@@ -318,6 +346,9 @@ class QueueController(QObject):
         if stored is None or not queue_store.retry(item.queue_id):
             return
         item.follow_up_error = ""
+        if stored.record_id is None and item.status is BatchStatus.COMPLETE and item.result is not None:
+            self._accept(item, item.result)     # transcribed, only saving failed
+            return
         if stored.record_id is not None:
             result = self._load_result(stored.record_id)
             if result is not None:

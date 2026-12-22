@@ -76,6 +76,15 @@ class ExportOutcome:
     error: str = ""            # empty when success is True
 
 
+def free_stem(folder: str, stem: str, extensions: tuple[str, ...]) -> str:
+    """*stem*, or "stem (2)", "stem (3)"… — the first one for which none of
+    the files exists in *folder*, so an export never replaces anything."""
+    name, n = stem, 2
+    while any(os.path.exists(os.path.join(folder, f"{name}.{ext}")) for ext in extensions):
+        name, n = f"{stem} ({n})", n + 1
+    return name
+
+
 # ============================================================================
 # BATCH WORKER
 # ============================================================================
@@ -527,8 +536,8 @@ class BatchProcessor(QObject):
                 continue
 
             # Generate output filename
-            base_name = os.path.splitext(item.filename)[0]
             ext = 'txt' if format_key in ('txt', 'txt_ts') else format_key
+            base_name = free_stem(output_dir, os.path.splitext(item.filename)[0], (ext,))
             output_path = os.path.join(output_dir, f"{base_name}.{ext}")
 
             try:
