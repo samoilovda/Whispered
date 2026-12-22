@@ -710,14 +710,18 @@ def _run_transcription_process(
             pass
 
 
-def _headless_child(q: mp.Queue, options: dict[str, Any], temp_dir: str, quiet: bool) -> None:
-    """Isolate native output and let the parent clean up conversion files."""
+def _isolated_child(
+    q: mp.Queue, options: dict[str, Any], temp_dir: str, headless: bool, quiet: bool,
+) -> None:
+    """Let the parent clean up conversion files and FFmpeg however this
+    process ends; for the CLI, also isolate native output."""
     if os.name == "posix":
         os.setsid()  # FFmpeg inherits this process group.
-    if quiet:
-        with open(os.devnull, "wb") as sink:
-            os.dup2(sink.fileno(), 2)
-    os.dup2(2, 1)
+    if headless:
+        if quiet:
+            with open(os.devnull, "wb") as sink:
+                os.dup2(sink.fileno(), 2)
+        os.dup2(2, 1)
     tempfile.tempdir = temp_dir
     _run_transcription_process(q=q, **options)
 
@@ -732,12 +736,12 @@ def run_transcription(
     """Spawn the batch child, forward progress and reap it on every exit."""
     ctx = mp.get_context("spawn")
     headless = options.get("local_models_dir") is not None
-    workspace = tempfile.TemporaryDirectory(prefix="whispered-") if headless else None
+    # The converted audio lives here, so cancelling (which kills the child
+    # before it can tidy up) never leaves a copy of the recording behind.
+    workspace = tempfile.TemporaryDirectory(prefix="whispered-", ignore_cleanup_errors=True)
     messages = ctx.Queue()
-    if workspace is None:
-        process = ctx.Process(target=_run_transcription_process, kwargs={**options, "q": messages})
-    else:
-        process = ctx.Process(target=_headless_child, args=(messages, options, workspace.name, quiet))
+    process = ctx.Process(
+        target=_isolated_child, args=(messages, options, workspace.name, headless, quiet))
 
     received: tuple | None = None
     try:
@@ -772,11 +776,11 @@ def run_transcription(
         if process.pid is not None:
             if received is not None:
                 process.join(timeout=0.5)
-            if headless and os.name == "posix" and (process.is_alive() or is_cancelled()):
+            if os.name == "posix" and (process.is_alive() or is_cancelled()):
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass  # The child may have exited before creating its group.
+                except (ProcessLookupError, PermissionError):
+                    pass  # No group yet, or (macOS) only an exited child in it.
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=3)
@@ -785,5 +789,4 @@ def run_transcription(
             process.join()
         process.close()
         messages.close()
-        if workspace is not None:
-            workspace.cleanup()
+        workspace.cleanup()
