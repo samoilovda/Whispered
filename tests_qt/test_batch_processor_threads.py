@@ -158,3 +158,45 @@ def test_main_window_status_bar_follows_the_batch(media, process_events):
     assert window.status_label.text() == tr("status_batch_done", done=2, total=2)
     window.close()
     process_events()
+
+
+def test_removing_a_finished_file_does_not_shift_the_running_ones_result(
+        fake_worker, media, tmp_path, process_events):
+    third = tmp_path / "c.wav"
+    third.write_bytes(b"fake audio")
+    processor = BatchProcessor()
+    processor.add_files([*media, str(third)])
+    got = {}
+    done = threading.Event()
+
+    def finished(row, result):
+        got[processor.items[row].filepath] = result
+
+    def started(row):
+        # The second file has just started: take the finished first one off.
+        if processor.items[row].filepath == media[1] and processor.count == 3:
+            assert processor.remove_item(0)
+
+    processor.item_finished.connect(finished)
+    processor.item_started.connect(started)
+    processor.batch_finished.connect(done.set)
+    processor.start(model_name="tiny")
+    assert _wait_until(process_events, done.is_set)
+    assert got == {p: f"result of {p}" for p in [*media, str(third)]}
+    processor.shutdown()
+
+
+def test_book_batch_reports_reach_the_right_file_after_a_removal(media, process_events):
+    from ui.batch_panel import BatchPanel
+
+    panel = BatchPanel()
+    panel.add_files(media)
+    first, second = panel.processor.items
+    panel._book_items = [first, second]
+    panel._on_book_finished(0, "one")
+    panel._remove_item(0)
+    panel._on_book_started(1, 2, "b")
+    panel._on_book_finished(1, "two")
+    assert (first.result, second.result) == ("one", "two")
+    panel.deleteLater()
+    process_events()

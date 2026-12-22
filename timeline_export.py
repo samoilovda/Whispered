@@ -9,8 +9,27 @@ from core.logger import get_logger
 logger = get_logger(__name__)
 
 
-def seconds_to_timecode(seconds: float, fps: int, drop_frame: bool = False) -> str:
+def exact_rate(fps: float) -> float:
+    """The true frame rate behind a displayed one: 23.976, 29.97 and 59.94
+    are N*1000/1001; anything else is taken as it is."""
+    ntsc = round(fps) * 1000.0 / 1001.0
+    return ntsc if abs(fps - ntsc) < 0.005 else float(fps)
+
+
+def rate_for_source(chosen: float, source_fps: float | None) -> float:
+    """The rate to number frames with. "30" chosen for a 29.97 video (or
+    "24" for 23.976) means that video's own rate — counting its frames at an
+    even 30 drifts by 3.6 s an hour. A really different choice is kept."""
+    if source_fps and round(source_fps) == round(chosen) and abs(source_fps - chosen) < 0.1:
+        return source_fps
+    return chosen
+
+
+def seconds_to_timecode(seconds: float, fps: float, drop_frame: bool = False) -> str:
     """Convert a time in seconds to an EDL timecode string (HH:MM:SS:FF).
+
+    Frames are counted at the exact rate and numbered in the nominal base
+    (30 for 29.97), as editing programs do.
 
     For drop-frame (29.97 / 59.94) the separator before frames is ';'.
     Drop-frame is only valid for fps 30 or 60; for other rates the flag is
@@ -27,7 +46,7 @@ def seconds_to_timecode(seconds: float, fps: int, drop_frame: bool = False) -> s
         )
 
     # Non-drop path
-    total_frames = int(round(seconds * fps_int))
+    total_frames = int(round(seconds * exact_rate(fps)))
     f = total_frames % fps_int
     total_secs = total_frames // fps_int
     s = total_secs % 60
@@ -60,7 +79,7 @@ def _seconds_to_df_timecode(seconds: float, nominal: int) -> str:
 
 def build_edl(
     segments,
-    fps: int = 30,
+    fps: float = 30,
     drop_frame: bool = False,
     title: str = "Whispered Timeline",
     clip_name: str = "",

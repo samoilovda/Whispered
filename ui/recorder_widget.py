@@ -180,6 +180,7 @@ class RecorderWidget(QWidget):
             self._recorder = Recorder(self)
             self._recorder.level_changed.connect(self._on_level)
             self._recorder.error_occurred.connect(self._on_error)
+            self._recorder.write_failed.connect(self._on_write_failed)
         return self._recorder
 
     def toggle_recording(self) -> None:
@@ -206,20 +207,31 @@ class RecorderWidget(QWidget):
         set_role(self._status_label, "success-text")
         self._timer.start()
 
-    def _stop_recording(self):
+    def finish_recording(self) -> Optional[str]:
+        """Stop and return the finished file instead of announcing it
+        (``file_ready``); None if it failed (``error`` was emitted)."""
+        return self._stop_recording(announce=False)
+
+    def _stop_recording(self, announce: bool = True) -> Optional[str]:
         self._timer.stop()
         rec = self._get_recorder()
-        path = rec.stop()
+        # Reset the controls first: stop() may report an error, and its text
+        # (where the audio was kept) must stay on screen.
         self._record_btn.setText(tr("recorder_start"))
         set_role(self._record_btn, "")
+        self._pause_btn.blockSignals(True)     # unchecking would resume the recording
         self._pause_btn.setChecked(False)
+        self._pause_btn.blockSignals(False)
+        self._pause_btn.setText(tr("recorder_pause"))
         self._pause_btn.setVisible(False)
         self._timer_label.setText("00:00")
         self._level_bar.setValue(0)
         self._status_label.setText(tr("recorder_ready"))
         set_role(self._status_label, "muted")
-        if path:
+        path = rec.stop()
+        if path and announce:
             self.file_ready.emit(path)
+        return path
 
     def _on_pause_toggled(self, paused: bool):
         rec = self._get_recorder()
@@ -245,6 +257,14 @@ class RecorderWidget(QWidget):
         # Map RMS 0–0.3 → meter 0–100 (clamp)
         value = min(100, int(rms / 0.3 * 100))
         self._level_bar.setValue(value)
+
+    def _on_write_failed(self):
+        """The disk gave out mid-recording: stop now and say so (stop()
+        reports the error and where the audio is). Queued from the writer
+        thread, so the recording it is about may already be over."""
+        rec = self._recorder
+        if rec is not None and rec.is_recording() and rec.has_write_failed:
+            self._stop_recording()
 
     def _on_error(self, msg: str):
         # ``Recorder.start`` can fail before it ever enters the recording

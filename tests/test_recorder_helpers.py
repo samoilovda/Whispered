@@ -67,8 +67,9 @@ def test_bounded_queue_drops_frames_on_overflow(tmp_path):
         _restore_data_dir(r)
 
 
-def test_disk_full_emits_single_error_and_no_success(tmp_path):
-    """If the writer thread hits OSError, error_occurred emits once, stop() → None."""
+def test_disk_full_emits_single_error_and_keeps_the_audio(tmp_path):
+    """If the writer thread hits OSError, error_occurred emits once, stop() →
+    None, and what was recorded before the error stays playable."""
 
     r = _make_recorder(tmp_path)
     errors = []
@@ -80,6 +81,7 @@ def test_disk_full_emits_single_error_and_no_success(tmp_path):
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(16000)
+        w.writeframes(b"\x01" * 3200)
 
     r._part_path = str(part)
     r._output_path = str(tmp_path / "REC_fake.wav")
@@ -105,19 +107,24 @@ def test_disk_full_emits_single_error_and_no_success(tmp_path):
 
     assert result is None, "stop() must return None when writer failed"
     assert len(errors) == 1, f"expected exactly 1 error, got {len(errors)}: {errors}"
-    assert not part.exists(), ".part file must be cleaned up"
+    kept = tmp_path / "REC_fake.partial.wav"
+    assert str(kept) in errors[0]
+    with wave.open(str(kept)) as w:
+        assert w.readframes(w.getnframes()) == b"\x01" * 3200
     _restore_data_dir(r)
 
 
-def test_cancel_before_drain_leaves_no_part_file(tmp_path):
-    """If writer thread never drains (hung), stop() returns None and cleans up .part."""
+def test_hung_writer_keeps_its_file(tmp_path, monkeypatch):
+    """If the writer thread never drains, stop() returns None and leaves the
+    file alone: the writer still has it open."""
+    monkeypatch.setattr("core.recorder._DRAIN_TIMEOUT_S", 0.2)
 
     r = _make_recorder(tmp_path)
     errors = []
     r.error_occurred.connect(lambda msg: errors.append(msg))
 
     part = tmp_path / "REC_fake2.wav.part"
-    part.write_bytes(b"")
+    part.write_bytes(b"\x01" * 5000)
 
     r._part_path = str(part)
     r._output_path = str(tmp_path / "REC_fake2.wav")
@@ -138,7 +145,8 @@ def test_cancel_before_drain_leaves_no_part_file(tmp_path):
     result = r.stop()
 
     assert result is None
-    assert not part.exists(), ".part file must be removed on drain timeout"
+    assert part.read_bytes() == b"\x01" * 5000
+    assert len(errors) == 1 and str(part) in errors[0]
     _restore_data_dir(r)
 
 
@@ -175,3 +183,150 @@ def test_happy_path_atomic_write(tmp_path):
     assert not part.exists(), ".part must not remain after successful stop()"
     _restore_data_dir(r)
 
+
+# ─── A whole recording against a fake sounddevice ────────────────────────────
+
+class _Block(bytes):
+    """What the callback gets: bytes() of it is the PCM."""
+
+    def astype(self, dtype):
+        import numpy as np
+        return np.frombuffer(bytes(self), dtype="int16").astype(dtype)
+
+
+class _FakeStream:
+    last = None
+
+    def __init__(self, *, callback, **_kwargs):
+        self.callback = callback
+        _FakeStream.last = self
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def close(self):
+        pass
+
+    def feed(self, blocks):
+        for _ in range(blocks):
+            self.callback(_Block(b"\x02\x01" * 1600), 1600, None, None)
+
+
+def _recording(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    from core.recorder import Recorder
+
+    fake = types.ModuleType("sounddevice")
+    fake.InputStream = _FakeStream
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    monkeypatch.setattr("core.recorder._DATA_DIR", tmp_path / "recordings")
+    rec = Recorder()
+    rec.errors = []
+    rec.error_occurred.connect(rec.errors.append)
+    rec.start()
+    assert rec.is_recording()
+    return rec, _FakeStream.last
+
+
+def _wait(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def _fail_writes(rec):
+    def broken(_data):
+        raise OSError(28, "No space left on device")
+    rec._wav.writeframes = broken
+
+
+def test_disk_error_mid_recording_reports_at_once_and_stop_returns(monkeypatch, tmp_path):
+    rec, stream = _recording(monkeypatch, tmp_path)
+    failed = []
+    rec.write_failed.connect(lambda: failed.append(True))
+    stream.feed(20)
+    _wait(lambda: rec._elapsed_frames == 20 * 1600)
+    _fail_writes(rec)
+    stream.feed(1)
+    _wait(lambda: failed)
+    assert rec.has_write_failed and not rec.errors
+
+    stream.feed(200)               # the microphone keeps going: far more than the queue holds
+    stopper = threading.Thread(target=rec.stop, daemon=True)
+    stopper.start()
+    stopper.join(timeout=3)
+    assert not stopper.is_alive(), "stop() must not hang on a full queue"
+    (kept,) = (tmp_path / "recordings").iterdir()
+    assert kept.name.endswith(".partial.wav")
+    with wave.open(str(kept)) as w:
+        assert w.getnframes() == 20 * 1600
+    assert len(rec.errors) == 1 and str(kept) in rec.errors[0]
+
+
+def test_stop_returns_when_the_queue_is_full_and_nobody_reads_it(monkeypatch, tmp_path):
+    rec, stream = _recording(monkeypatch, tmp_path)
+    _fail_writes(rec)
+    rec._q.put(b"\0\0")
+    _wait(lambda: not rec._writer_thread.is_alive())
+    while not rec._q.full():
+        rec._q.put_nowait(b"\0\0")
+    stopper = threading.Thread(target=rec.stop, daemon=True)
+    stopper.start()
+    stopper.join(timeout=3)
+    assert not stopper.is_alive()
+    assert list((tmp_path / "recordings").iterdir()) == []     # not a single frame of audio
+    assert len(rec.errors) == 1
+
+
+def test_failed_final_rename_keeps_the_audio(monkeypatch, tmp_path):
+    rec, stream = _recording(monkeypatch, tmp_path)
+    stream.feed(5)
+
+    def no_replace(_src, _dst):
+        raise OSError("replace failed")
+    monkeypatch.setattr("core.recorder.os.replace", no_replace)
+    assert rec.stop() is None
+    (kept,) = (tmp_path / "recordings").iterdir()
+    with wave.open(str(kept)) as w:
+        assert w.getnframes() == 5 * 1600
+    assert str(kept) in rec.errors[0]
+
+
+def test_a_stuck_writer_cannot_touch_the_next_recording(monkeypatch, tmp_path):
+    monkeypatch.setattr("core.recorder._DRAIN_TIMEOUT_S", 0.1)
+    rec, stream = _recording(monkeypatch, tmp_path)
+    release = threading.Event()
+
+    def stuck(_data):
+        release.wait(10)
+        raise OSError("gone")
+    rec._wav.writeframes = stuck
+    stream.feed(1)
+    first_writer = rec._writer_thread
+    _wait(lambda: rec._q.empty())
+    assert rec.stop() is None and len(rec.errors) == 1
+
+    monkeypatch.setattr("core.recorder._DRAIN_TIMEOUT_S", 5.0)
+    rec.start()
+    _FakeStream.last.feed(3)
+    release.set()
+    first_writer.join(timeout=5)
+    path = rec.stop()
+    assert path and len(rec.errors) == 1
+    with wave.open(path) as w:
+        assert w.getnframes() == 3 * 1600
+
+
+def test_a_normal_recording_is_complete(monkeypatch, tmp_path):
+    rec, stream = _recording(monkeypatch, tmp_path)
+    stream.feed(10)
+    path = rec.stop()
+    with wave.open(path) as w:
+        assert w.getnframes() == 10 * 1600
+    assert rec.errors == [] and len(list((tmp_path / "recordings").iterdir())) == 1

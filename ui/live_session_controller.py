@@ -188,7 +188,8 @@ class LiveSessionController:
                 get_history_store(), host.live_view.selected_language()
             )
             if wrote:
-                host._last_record_id = self.checkpoint.history_record_id
+                # Not host._last_record_id: another record may be open, and
+                # its edits must keep going to it.
                 host.library_view.refresh()
         except Exception as exc:  # noqa: BLE001 - the session keeps running
             logger.warning("Failed to checkpoint live transcript: %s", exc)

@@ -16,7 +16,7 @@ from core.logger import get_logger
 
 logger = get_logger(__name__)
 
-_FPS_OPTIONS = [24, 25, 30, 60]
+_FPS_OPTIONS = [23.976, 24, 25, 29.97, 30, 59.94, 60]
 
 
 class VideoPanel(QWidget):
@@ -131,7 +131,7 @@ class VideoPanel(QWidget):
     def _load_config(self):
         cfg = get_config()
         fps = cfg.video_fps
-        idx = next((i for i, v in enumerate(_FPS_OPTIONS) if v == fps), 2)  # default 30
+        idx = next((i for i, v in enumerate(_FPS_OPTIONS) if v == fps), _FPS_OPTIONS.index(30))
         self._fps_combo.blockSignals(True)
         self._fps_combo.setCurrentIndex(idx)
         self._fps_combo.blockSignals(False)
@@ -144,7 +144,7 @@ class VideoPanel(QWidget):
 
     def _update_df_enabled(self):
         fps = self._fps_combo.currentData()
-        can_df = fps in (30, 60)
+        can_df = round(fps) in (30, 60)
         self._df_checkbox.setEnabled(can_df)
         if not can_df:
             self._df_checkbox.setChecked(False)

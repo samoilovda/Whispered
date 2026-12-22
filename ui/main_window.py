@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from PyQt6.QtWidgets import (
@@ -67,6 +68,7 @@ from ui.youtube_publish_controller import YouTubePublishController
 from ui.live_session_controller import LiveSessionController
 from ui.recipe_run_controller import RecipeRunController
 from ui.recording_offer_dialog import RecordingOfferDialog
+from ui.recording_recovery_controller import RecordingRecoveryController
 from application.steps import (
     STEP_DEFINITIONS,
     STEP_REGISTRY,
@@ -89,7 +91,7 @@ from core.logger import get_logger
 from core.i18n import tr, on_language_changed
 from core.worker_registry import WorkerRegistry
 from transcriber import LANGUAGE_FALLBACK_MESSAGE, LANGUAGE_UNCERTAIN_MESSAGE, _build_initial_prompt
-from timeline_export import write_edl
+from timeline_export import rate_for_source, write_edl
 from video_edit import mark_pauses
 from video_cut import assemble_draft
 from core.live.runtime import LiveRuntime
@@ -250,6 +252,15 @@ def _record_subtitle(record: dict) -> str:
     return "  ·  ".join(parts)
 
 
+@dataclass(frozen=True)
+class _TranscriptionSource:
+    """What a single-file transcription was started with."""
+
+    path: str
+    kind: str       # "file" | "recorder"
+    model: str
+
+
 class MainWindow(QMainWindow):
     """Main application window with header-bar settings layout."""
 
@@ -391,6 +402,10 @@ class MainWindow(QMainWindow):
         if restored:
             self.status_bar.show_queue(True)
             show_toast(self, tr("queue_restored", count=restored), kind="info")
+        # Recordings a crash, a disk error or an early close left behind.
+        self.recording_recovery = RecordingRecoveryController(self)
+        self._shutdownables.append(self.recording_recovery)
+        QTimer.singleShot(0, self.recording_recovery.offer)
         # A job_runs row can only stay 'running' while the process that
         # wrote it is alive (see run_store.save_run's docstring) — one
         # still 'running' at startup means that process died mid-run
@@ -433,7 +448,7 @@ class MainWindow(QMainWindow):
         panel's private state (``book_panel._batch_worker``). See
         ui/shutdownable.py.
         """
-        if not self._prepare_leave():
+        if not self._prepare_leave() or not self.recording_recovery.finish_before_close():
             event.ignore()
             return
         self._save_window_state()
@@ -1537,14 +1552,19 @@ class MainWindow(QMainWindow):
 
     def _on_live_finished(self, result: TranscriptionResult, source_path: str):
         self.live_view.stop_clock()
+        # Whatever record is open now is not the Live one: finish it first.
+        self._prepare_leave(force=True)
+        self._clear_open_record()
         self._source_filepath = source_path or None
         self._record_source_path = None
         self._source_kind = "live"
         self._transcription_start = self.live_runtime.started_at
         record_id = self.live_session.checkpoint.history_record_id
         if record_id is not None:
+            # Even if this write fails the record exists, with the text of
+            # the last checkpoint.
+            self._last_record_id = record_id
             if finalize_live_record(record_id, result):
-                self._last_record_id = record_id
                 self.library_view.refresh()
             self._save_live_notes()
             self._on_finished(result, open_record=False, save_history=False)
@@ -1828,7 +1848,13 @@ class MainWindow(QMainWindow):
     def _on_watch_folder_file_found(self, path: str) -> None:
         """WatchFolderService.file_found (B5b): joins the same queue a
         multi-file drop does (B5a), with the watch folder's own recipe
-        (Config.watch_folder_recipe, audit 2026-11-04 W26)."""
+        (Config.watch_folder_recipe, audit 2026-11-04 W26). After a start
+        the service reports everything in the folder; what was transcribed
+        before stays out."""
+        from application import queue_store
+
+        if queue_store.already_processed(path):
+            return
         self.batch_panel.add_files([path], recipe_key=get_config().watch_folder_recipe or None)
         self.status_bar.show_queue(True)
 
@@ -2157,7 +2183,13 @@ class MainWindow(QMainWindow):
             logger.warning("Failed to save review marks for record %s: %s", record_id, exc)
 
     def _on_recording_ready(self, filepath: str):
-        """Load a freshly-recorded WAV into the file selector."""
+        """Load a freshly-recorded WAV into the file selector — or queue it
+        when a transcription is running: the selected file is that run's."""
+        if self.operations.asr_holder() is not None:
+            self.batch_panel.add_files([filepath])
+            self.status_bar.show_queue(True)
+            show_toast(self, tr("recording_offer_queued"), kind="info")
+            return
         self.file_selector.set_file(filepath)
         self._source_kind = "recorder"
 
@@ -2512,21 +2544,7 @@ class MainWindow(QMainWindow):
         # Select is done (file chosen); Extract is the first active stage
         self.progress_timeline.setVisible(True)
         self.progress_timeline.set_stage(1, 0)
-        self.transcript_view.clear()
-        self.cleaned_view.clear()
-        self.article_view.clear()
-        self.chat_panel.clear_transcript()
-        self._cancel_insights_job()
-        self.insights_panel.clear()
-        self.subtitle_view.clear()
-        self.clips_view.clear()
-        self._cancel_youtube_job()
-        self.youtube_panel.clear()
-        self._cancel_book_job()
-        self.book_panel.clear_book()
-        self.cut_view.clear()
-        self._cleaned_text = None
-        self._last_record_id = None
+        self._clear_open_record()
 
         self._transcription_start = time.monotonic()
         self._language_fell_back = False
@@ -2536,6 +2554,9 @@ class MainWindow(QMainWindow):
 
         vocab = recipe_whisper_terms(recipe.params.get("vocabulary")) + (get_config().custom_vocabulary or [])
         prompt = _build_initial_prompt(vocab) if vocab else None
+        # What this run is about, fixed now: by the time it ends another
+        # record, recording or file may be selected in the window.
+        source = _TranscriptionSource(filepath, self._source_kind, model or "")
         # Start transcription
         cfg = get_config()
         self.transcriber.transcribe(
@@ -2557,9 +2578,50 @@ class MainWindow(QMainWindow):
             use_gpu=self._use_gpu,
             asr_engine=cfg.asr_engine,
             on_progress=self._on_progress,
-            on_finished=self._on_finished,
+            on_finished=lambda result: self._on_transcribed(source, result),
             on_error=self._on_error
         )
+
+    def _clear_open_record(self) -> None:
+        """Empty every panel of the open record before another takes its
+        place; the caller has already saved a pending edit."""
+        # First, so that closing the editor can't touch the record's draft.
+        self._last_record_id = None
+        self.transcript_view.clear()
+        self._cancel_clean_job()
+        self.cleaned_view.clear()
+        self._cancel_article_job()
+        self.article_view.clear()
+        self.chat_panel.clear_transcript()
+        self._cancel_insights_job()
+        self.insights_panel.clear()
+        self.subtitle_view.clear()
+        self.clips_view.clear()
+        self._cancel_youtube_job()
+        self.youtube_panel.clear()
+        self._cancel_book_job()
+        self.book_panel.clear_book()
+        self.cut_view.clear()
+        self._cleaned_text = None
+
+    def _on_transcribed(self, source: "_TranscriptionSource", result: TranscriptionResult) -> None:
+        """The file transcription finished: return the window to the file it
+        was started with, then open the result."""
+        # Another record may have been opened meanwhile: its edit is saved
+        # to it (or kept as its draft) and its panels are emptied.
+        self._prepare_leave(force=True)
+        self._clear_open_record()
+        if self._source_filepath != source.path:
+            if os.path.isfile(source.path):
+                self.file_selector.set_file(source.path)
+            else:
+                self.file_selector.clear_selection()
+        self._source_filepath = source.path
+        self._source_kind = source.kind
+        from application import queue_store
+
+        queue_store.mark_processed(source.path)
+        self._on_finished(result, model=source.model)
 
     def _cancel_operation(self, key: "str | None" = None) -> None:
         """Cancel button / a panel's own Cancel: see OperationController."""
@@ -2739,6 +2801,19 @@ class MainWindow(QMainWindow):
         busy = self.operations.asr_holder()
         return busy.label if busy is not None else ""
 
+    def _choose_batch_folder(self) -> bool:
+        """With the history off the queue has nowhere to keep its results:
+        ask for a folder first. False = the user cancelled, don't start."""
+        if get_config().history_enabled:
+            self.queue_controller.export_folder = ""
+            return True
+        folder = QFileDialog.getExistingDirectory(
+            self, tr("queue_choose_folder"), self.queue_controller.export_folder)
+        if not folder:
+            return False
+        self.queue_controller.export_folder = folder
+        return True
+
     def _start_batch_processing(self):
         """Start batch processing with current settings."""
         busy = self.operations.asr_holder()
@@ -2774,6 +2849,11 @@ class MainWindow(QMainWindow):
         if cfg.asr_engine != ASR_ENGINE_COHERE and not any(engine == ASR_ENGINE_COHERE for _, engine, _, _, _ in requests):
             requests = [(name, cfg.asr_engine, language, translate, None) for name in batch_models(items, model)]
         if not self._ensure_file_asr_models(requests):
+            self.batch_panel.finish_batch()
+            self.status_label.setText(tr("status_cancelled"))
+            return
+
+        if not self._choose_batch_folder():
             self.batch_panel.finish_batch()
             self.status_label.setText(tr("status_cancelled"))
             return
@@ -2837,8 +2917,10 @@ class MainWindow(QMainWindow):
         result: TranscriptionResult,
         open_record: bool = True,
         save_history: bool = True,
+        model: str | None = None,
     ):
-        """Handle transcription completion."""
+        """Handle transcription completion. *model* is the one the run was
+        started with (default: the controls' current choice)."""
         # A result can't be refused: an invalid open edit is kept as a draft.
         self._prepare_leave(force=True)
         self.transcript_view.set_result(result)
@@ -2864,7 +2946,7 @@ class MainWindow(QMainWindow):
             self._save_to_history(
                 result,
                 source_path=self._source_filepath or "",
-                model=self.model_combo.currentData() or "",
+                model=(self.model_combo.currentData() or "") if model is None else model,
                 speaker_names=getattr(self.transcript_view, "_speaker_names", {}),
             )
 
@@ -3962,17 +4044,25 @@ class MainWindow(QMainWindow):
         )
         if not filepath:
             return
-        try:
+        chosen, drop_frame = cfg.video_fps, cfg.video_drop_frame
+
+        def write(_cancelled) -> None:
+            from video_input import probe_frame_rate
+
             write_edl(
                 segs, filepath,
-                fps=cfg.video_fps,
-                drop_frame=cfg.video_drop_frame,
+                fps=rate_for_source(chosen, probe_frame_rate(src)),
+                drop_frame=drop_frame,
                 title=os.path.splitext(clip_name)[0],
                 clip_name=clip_name,
             )
-            show_toast(self, tr("toast_edl_exported", name=os.path.basename(filepath)), kind="success")
-        except Exception as e:
-            QMessageBox.critical(self, tr("error_export"), str(e))
+
+        self.export_flow.run_call(
+            write,
+            lambda _r: show_toast(
+                self, tr("toast_edl_exported", name=os.path.basename(filepath)), kind="success"),
+            tr("status_exporting_edl"),
+        )
 
     def _mark_pauses(self, threshold: float):
         """Run algorithmic pause/filler detection and uncheck matched segments."""

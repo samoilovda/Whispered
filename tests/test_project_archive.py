@@ -194,7 +194,7 @@ def _craft(path, members, *, overrides=None, listed=None, compression=zipfile.ZI
         if listed is not None and name not in listed:
             continue
         files.append({"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                      "kind": "record" if name.startswith("record/") else "artifact"})
+                      "kind": {"record": "record", "media": "media"}.get(name.split("/")[0], "artifact")})
     manifest = {"format": pm.FORMAT, "format_version": 1, "created_at": "", "app_version": "t",
                 "record": {"title": "T"}, "counts": {}, "media": {"included": False},
                 "files": files}
@@ -355,3 +355,41 @@ def test_import_never_brings_upload_approvals_or_credentials(world):
     assert (folder / "notes.md").read_bytes() == b"keep"
     assert sorted(p.name for p in folder.rglob("*") if p.is_file()) == ["notes.md"]
     assert yau.find_queued(output_dir()) == []
+
+
+@pytest.mark.parametrize("bad_name", [
+    "../../../../../keep/thesis.txt", "/keep/thesis.txt", "sub/clip.mp4", "..", "", "C:clip.mp4",
+    "a\\b.mp4", "other.mp4",
+])
+@pytest.mark.parametrize("duration", [1.0, "abc"])     # "abc" makes a later import step fail
+def test_media_name_can_only_be_the_archives_own_media_file(world, bad_name, duration):
+    keep = world.tmp / "keep" / "thesis.txt"
+    keep.parent.mkdir()
+    keep.write_text("mine")
+    if bad_name.startswith("/"):
+        bad_name = str(keep)
+    record = {**json.loads(_GOOD["record/transcript.json"]), "duration": duration}
+    path = _craft(world.tmp / "m.zip",
+                  {"record/transcript.json": json.dumps(record).encode(), "media/clip.mp4": b"x"},
+                  overrides={"media": {"included": True, "name": bad_name}})
+    world.use("dst")
+    with pytest.raises(ProjectError, match="media file"):
+        pa.import_archive(str(path))
+    assert keep.read_text() == "mine"
+    assert world.dst.store.count() == 0
+    imported = world.dst.root / "data" / "imported_media"
+    assert not imported.exists() or not any(imported.iterdir())
+
+
+def test_import_checks_the_media_file_even_if_the_manifest_got_through(world, monkeypatch):
+    keep = world.tmp / "thesis.txt"
+    keep.write_text("mine")
+    path = _craft(world.tmp / "m.zip", {**_GOOD, "media/clip.mp4": b"x"},
+                  overrides={"media": {"included": True, "name": "clip.mp4"}})
+    world.use("dst")
+    plan = pa.inspect_archive(str(path))
+    plan.manifest.media_name = str(keep)
+    monkeypatch.setattr(pa, "inspect_archive", lambda _path: plan)
+    with pytest.raises(ProjectError):
+        pa.import_archive(str(path))
+    assert keep.read_text() == "mine"

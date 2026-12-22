@@ -144,12 +144,21 @@ def parse_manifest(data: Any) -> ProjectManifest:
             raise ProjectError(f"the {section} is missing")
     raw_media = data.get("media")
     media: dict = raw_media if isinstance(raw_media, dict) else {}
+    media_included = bool(media.get("included"))
+    media_name = str(media.get("name", ""))
+    if media_included:
+        # The name becomes a file name, so it must be one plain component and
+        # name a media file the archive itself carries.
+        if "/" in media_name or unsafe_member(media_name):
+            raise ProjectError("the media file name is not allowed")
+        if not any(e.kind == "media" and e.path == f"{MEDIA_DIR}{media_name}" for e in entries):
+            raise ProjectError("the media file is missing")
     raw_record = data.get("record")
     record: dict = raw_record if isinstance(raw_record, dict) else {}
     return ProjectManifest(
         created_at=str(data.get("created_at", "")), app_version=str(data.get("app_version", "")),
-        record=record, files=entries, media_included=bool(media.get("included")),
-        media_name=str(media.get("name", "")), media_fingerprint=str(media.get("fingerprint", "")),
+        record=record, files=entries, media_included=media_included,
+        media_name=media_name, media_fingerprint=str(media.get("fingerprint", "")),
         counts={str(k): int(v) for k, v in (data.get("counts") or {}).items()
                 if isinstance(v, int)},
     )

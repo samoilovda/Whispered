@@ -171,13 +171,13 @@ class TestBatchWorkerFailures:
         worker = BatchWorker([item], model_name="base")
         monkeypatch.setattr(worker._transcriber, "transcribe", lambda **kwargs: None)
         errors = []
-        worker.item_error.connect(lambda index, error: errors.append((index, error)))
+        worker.item_error.connect(lambda failed, error: errors.append((failed, error)))
 
-        worker._process_item(0, item)
+        worker._process_item(item)
 
         assert item.status is BatchStatus.ERROR
         assert item.error == "Model download failed"
-        assert errors == [(0, "Model download failed")]
+        assert errors == [(item, "Model download failed")]
 
     def test_fatal_item_failure_finishes_batch_exactly_once(self, monkeypatch):
         items = [
@@ -192,7 +192,7 @@ class TestBatchWorkerFailures:
         monkeypatch.setattr(worker._transcriber, "transcribe", fail_transcription)
         errors = []
         finished = []
-        worker.item_error.connect(lambda index, error: errors.append((index, error)))
+        worker.item_error.connect(lambda failed, error: errors.append((failed, error)))
         worker.batch_finished.connect(lambda: finished.append(True))
 
         worker.run()
@@ -200,7 +200,7 @@ class TestBatchWorkerFailures:
         assert items[0].status is BatchStatus.ERROR
         assert items[0].error == "transcriber crashed"
         assert items[1].status is BatchStatus.CANCELLED
-        assert errors == [(0, "transcriber crashed")]
+        assert errors == [(items[0], "transcriber crashed")]
         assert finished == [True]
 
     def test_cancel_marks_all_unfinished_items_and_finishes_once(self):
@@ -256,6 +256,21 @@ class TestResultsAndExport:
         assert outcomes[0].success is True
         assert outcomes[0].path.endswith(".srt")
         assert written == [outcomes[0].path]
+
+    def test_export_all_never_replaces_a_file(self, tmp_path, monkeypatch):
+        """Same-named sources from two folders, and a file already there."""
+        monkeypatch.setitem(sys.modules, "exporters", types.SimpleNamespace(
+            export_result=lambda result, path, _fmt: open(path, "w").write(result)))
+        out = tmp_path / "out"
+        out.mkdir()
+        (out / "interview.txt").write_text("mine")
+        processor = BatchProcessor()
+        for name in ("a", "b"):
+            processor.append_item(BatchItem(
+                filepath=f"/{name}/interview.mp4", status=BatchStatus.COMPLETE, result=name))
+        assert all(o.success for o in processor.export_all(str(out)))
+        assert {p.name: p.read_text() for p in out.iterdir()} == {
+            "interview.txt": "mine", "interview (2).txt": "a", "interview (3).txt": "b"}
 
     def test_export_all_records_failure_in_outcome(self, media_files, tmp_path, monkeypatch):
         """R12: a failed export is no longer silently dropped."""

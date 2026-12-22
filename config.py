@@ -43,7 +43,7 @@ _VALID_YT_LANGUAGES = frozenset({"", "Russian", "English"})
 _VALID_THEMES = frozenset({"dark", "light"})
 _VALID_TEXT_SCALES = frozenset({100, 125, 150, 200})
 _VALID_PERFORMANCE_MODES = frozenset({"efficiency", "balanced", "performance"})  # utils.PERFORMANCE_MODES
-_VALID_FPS = frozenset({24, 25, 30, 60})
+_VALID_FPS = frozenset({23.976, 24, 25, 29.97, 30, 59.94, 60})
 _VALID_UI_LANGUAGES = frozenset({"auto", "en", "ru"})
 _VALID_ASR_ENGINES = frozenset({"auto", "whisper", "gigaam-v4", "cohere-t2"})
 _VALID_COHERE_VARIANTS = frozenset({"cohere-t2-nano", "cohere-t2"})
@@ -81,7 +81,7 @@ class Config:
     book_temperature: float = 0.3         # low temp for precision, not creativity
 
     # Video pipeline settings
-    video_fps: int = 30                   # 24 | 25 | 30 | 60
+    video_fps: float = 30                 # one of _VALID_FPS
     video_drop_frame: bool = False        # DF timecode (only meaningful for 30/60 == 29.97/59.94)
 
     # Transcription defaults (used by settings dialog)
@@ -191,6 +191,9 @@ class Config:
     # offered again at the next start and an hour later (audit 2026-11-04
     # W07 — "Later" used to mean "never").
     recording_offers_waiting: list = field(default_factory=list)
+    # The app's own recordings the user declined to process: file names
+    # that are not offered again at startup (ui/recording_recovery_controller.py).
+    recordings_dismissed: list = field(default_factory=list)
 
     # Export formats last selected in the Record view's Export menu
     # (see ui/record_view.py). Persisted so the choice survives restarts.
@@ -355,9 +358,10 @@ class Config:
                     if secrets_store.set_secret(name, value):
                         data[name] = secrets_store.KEYRING_SENTINEL
                         _keyring_state[name] = value
-                elif _keyring_state.get(name) != "":
-                    # Clear any stale keyring entry from before the field
-                    # was emptied — once, not on every save.
+                elif _keyring_state.get(name):
+                    # The field was emptied: clear its keyring entry — once,
+                    # not on every save. Only an entry this session has seen:
+                    # an empty field that was never read proves nothing.
                     secrets_store.delete_secret(name)
                     _keyring_state[name] = ""
 
@@ -425,6 +429,7 @@ class Config:
                         # the next save() does not overwrite the keyring entry
                         # with an empty string.
                         filtered_data[name] = secrets_store.KEYRING_SENTINEL
+                        _keyring_state[name] = secrets_store.KEYRING_SENTINEL
                         logger.warning(
                             "Keyring backend error reading %s — keeping sentinel",
                             name,
@@ -477,11 +482,45 @@ class Config:
             return instance
         except Exception as e:
             logger.warning("Failed to load config: %s", e)
-            return cls()
+            _set_broken_file_aside()
+            return cls._defaults_with_stored_secrets()
+
+    @classmethod
+    def _defaults_with_stored_secrets(cls) -> 'Config':
+        """Defaults for an unreadable config file. The keys in the keyring
+        are not part of what broke, so they are kept in use."""
+        instance = cls()
+        for name in _SECRET_FIELDS:
+            result = secrets_store.read_secret(name)
+            if result.found:
+                value = result.value
+            elif result.backend_error:
+                value = secrets_store.KEYRING_SENTINEL
+            else:
+                continue
+            setattr(instance, name, value)
+            _keyring_state[name] = value
+        return instance
 
     def has_hf_token(self) -> bool:
         """Check if Hugging Face token is configured."""
         return bool(self.hf_token and len(self.hf_token) > 10)
+
+
+def _set_broken_file_aside() -> None:
+    """Rename an unreadable config.json to config.json.broken (.broken-2…):
+    the next save would otherwise replace it, and it may need only a small
+    fix by hand."""
+    target = CONFIG_FILE.with_name(CONFIG_FILE.name + ".broken")
+    n = 2
+    while target.exists():
+        target = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.broken-{n}")
+        n += 1
+    try:
+        os.rename(CONFIG_FILE, target)
+        logger.warning("The unreadable settings file was kept as %s", target)
+    except OSError as exc:
+        logger.warning("Could not set the unreadable settings file aside: %s", exc)
 
 
 # Global config instance (lazy loaded)

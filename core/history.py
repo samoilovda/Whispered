@@ -345,6 +345,19 @@ def _v18_add_engine_column(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE transcripts ADD COLUMN engine TEXT NOT NULL DEFAULT ''")
 
 
+def _v19_add_processed_sources(conn: sqlite3.Connection) -> None:
+    """Which version of a source file (path + size + mtime) was already
+    transcribed, so a watched folder doesn't queue its whole content again
+    after a restart. Outlives the record and the queue item on purpose."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS processed_sources (
+            source_path  TEXT PRIMARY KEY,
+            fingerprint  TEXT NOT NULL,
+            processed_at TEXT NOT NULL
+        )
+    """)
+
+
 # Applied in order, tracked via SQLite's built-in `PRAGMA user_version`
 # (see HistoryStore._migrate). Append new migrations here — never edit or
 # reorder an existing one, since a database's user_version records exactly
@@ -368,6 +381,7 @@ _MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _v16_add_collections,
     _v17_add_search_text,
     _v18_add_engine_column,
+    _v19_add_processed_sources,
 )
 
 # A transcript_drafts row this code understands; a newer one is left alone.
@@ -1519,6 +1533,41 @@ class HistoryStore:
             )
             assert cur.lastrowid is not None
             return cur.lastrowid
+
+    def mark_source_processed(self, source_path: str, fingerprint: str) -> None:
+        """Remember that this version of the file has been transcribed."""
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO processed_sources (source_path, fingerprint, processed_at) "
+                "VALUES (?, ?, ?) ON CONFLICT(source_path) DO UPDATE SET "
+                "fingerprint = excluded.fingerprint, processed_at = excluded.processed_at",
+                (source_path, fingerprint, now))
+
+    def processed_fingerprint(self, source_path: str) -> Optional[str]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT fingerprint FROM processed_sources WHERE source_path = ?",
+                               (source_path,)).fetchone()
+        return row[0] if row is not None else None
+
+    def known_sources(self) -> "set[str]":
+        """Every file a record, a queue item or a finished run came from."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT source_path FROM transcripts UNION SELECT media_path FROM transcripts "
+                "UNION SELECT source_path FROM queue_items UNION SELECT source_path FROM processed_sources"
+            ).fetchall()
+        return {row[0] for row in rows if row[0]}
+
+    def last_transcribed_at(self, source_path: str) -> Optional[str]:
+        """When *source_path* last became a record or a finished queue item
+        (for files done before ``processed_sources`` existed)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(at) FROM (SELECT created_at AS at FROM transcripts WHERE source_path = ? "
+                "UNION ALL SELECT updated_at FROM queue_items WHERE source_path = ? AND state = 'done')",
+                (source_path, source_path)).fetchone()
+        return row[0]
 
     def queue_list(self, *, unfinished_only: bool = False) -> List[dict]:
         sql = "SELECT * FROM queue_items"

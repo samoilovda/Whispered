@@ -76,6 +76,15 @@ class ExportOutcome:
     error: str = ""            # empty when success is True
 
 
+def free_stem(folder: str, stem: str, extensions: tuple[str, ...]) -> str:
+    """*stem*, or "stem (2)", "stem (3)"… — the first one for which none of
+    the files exists in *folder*, so an export never replaces anything."""
+    name, n = stem, 2
+    while any(os.path.exists(os.path.join(folder, f"{name}.{ext}")) for ext in extensions):
+        name, n = f"{stem} ({n})", n + 1
+    return name
+
+
 # ============================================================================
 # BATCH WORKER
 # ============================================================================
@@ -84,10 +93,12 @@ class BatchWorker(BaseWorker):
     """Worker thread for processing batch items."""
 
     # Signals
-    item_started = pyqtSignal(int)           # index
-    item_progress = pyqtSignal(int, int, str)  # index, percentage, message
-    item_finished = pyqtSignal(int, object)  # index, TranscriptionResult
-    item_error = pyqtSignal(int, str)        # index, error message
+    # The item itself, not its row: rows shift when the user removes a file
+    # from the list while another is being transcribed.
+    item_started = pyqtSignal(object)           # BatchItem
+    item_progress = pyqtSignal(object, int, str)  # BatchItem, percentage, message
+    item_finished = pyqtSignal(object, object)  # BatchItem, TranscriptionResult
+    item_error = pyqtSignal(object, str)        # BatchItem, error message
     batch_finished = pyqtSignal()
 
     def __init__(
@@ -115,7 +126,7 @@ class BatchWorker(BaseWorker):
         self.use_gpu = use_gpu
         self.asr_engine = asr_engine
         self._transcriber = transcriber if transcriber is not None else Transcriber()
-        self._current_index = -1
+        self._current_item: Optional[BatchItem] = None
         self._batch_finished_emitted = False
         # Set when the current item's transcription ends — or on cancel():
         # Transcriber.cancel() retires the worker and disconnects its
@@ -141,18 +152,13 @@ class BatchWorker(BaseWorker):
         aborted = False
         try:
             while not self.is_cancelled():
-                next_index = -1
-                for i, item in enumerate(self.items):
-                    if item.status == BatchStatus.PENDING:
-                        next_index = i
-                        break
-
-                if next_index == -1:
+                item = next(
+                    (i for i in list(self.items) if i.status == BatchStatus.PENDING), None)
+                if item is None:
                     break
 
-                item = self.items[next_index]
-                self._current_index = next_index
-                self._process_item(next_index, item)
+                self._current_item = item
+                self._process_item(item)
         except Exception as exc:
             aborted = True
             if not self.is_cancelled():
@@ -165,16 +171,13 @@ class BatchWorker(BaseWorker):
 
     def _mark_current_item_failed(self, error: str) -> None:
         """Record a fatal per-item failure before BaseWorker handles it."""
-        if not 0 <= self._current_index < len(self.items):
-            return
-
-        item = self.items[self._current_index]
-        if item.is_complete:
+        item = self._current_item
+        if item is None or item.is_complete:
             return
 
         item.status = BatchStatus.ERROR
         item.error = error
-        self.item_error.emit(self._current_index, error)
+        self.item_error.emit(item, error)
 
     def _cancel_unfinished_items(self) -> None:
         """Make every item terminal when the batch is aborted or cancelled."""
@@ -189,10 +192,10 @@ class BatchWorker(BaseWorker):
         self._batch_finished_emitted = True
         self.batch_finished.emit()
 
-    def _process_item(self, index: int, item: BatchItem):
+    def _process_item(self, item: BatchItem):
         """Process a single batch item."""
         item.status = BatchStatus.PROCESSING
-        self.item_started.emit(index)
+        self.item_started.emit(item)
 
         # Create synchronous processing using events
         finished_event = threading.Event()
@@ -206,7 +209,7 @@ class BatchWorker(BaseWorker):
         def on_progress(pct, msg):
             item.progress = pct
             item.message = msg
-            self.item_progress.emit(index, pct, msg)
+            self.item_progress.emit(item, pct, msg)
 
         def on_finished(result):
             result_holder[0] = result
@@ -253,7 +256,7 @@ class BatchWorker(BaseWorker):
         if worker is None:
             item.status = BatchStatus.ERROR
             item.error = "Model download failed"
-            self.item_error.emit(index, item.error)
+            self.item_error.emit(item, item.error)
             return
 
         # Wait for completion
@@ -266,12 +269,12 @@ class BatchWorker(BaseWorker):
         if error_holder[0]:
             item.status = BatchStatus.ERROR
             item.error = error_holder[0]
-            self.item_error.emit(index, error_holder[0])
+            self.item_error.emit(item, error_holder[0])
         else:
             item.status = BatchStatus.COMPLETE
             item.result = result_holder[0]
             item.progress = 100
-            self.item_finished.emit(index, result_holder[0])
+            self.item_finished.emit(item, result_holder[0])
 
 
 # ============================================================================
@@ -288,7 +291,8 @@ class BatchProcessor(QObject):
         processor.start(model_name="base", language="auto")
     """
 
-    # Signals (forwarded from worker)
+    # Signals (forwarded from worker). The index is the item's row at the
+    # moment of the signal; connect directly and don't keep it.
     item_started = pyqtSignal(int)
     item_progress = pyqtSignal(int, int, str)
     item_finished = pyqtSignal(int, object)
@@ -438,14 +442,41 @@ class BatchProcessor(QObject):
         )
 
         # Connect signals
-        self._worker.item_started.connect(self.item_started.emit)
-        self._worker.item_progress.connect(self.item_progress.emit)
-        self._worker.item_finished.connect(self.item_finished.emit)
-        self._worker.item_error.connect(self.item_error.emit)
+        self._worker.item_started.connect(self._on_worker_started)
+        self._worker.item_progress.connect(self._on_worker_progress)
+        self._worker.item_finished.connect(self._on_worker_finished)
+        self._worker.item_error.connect(self._on_worker_error)
         self._worker.batch_finished.connect(self._on_batch_finished)
 
         self._registry.register(self._worker, name="batch")
         self._worker.start()
+
+    # These run on this object's (GUI) thread, where the list is edited, so
+    # the row they look up is still right when the listeners use it. A signal
+    # about an item that is no longer listed is dropped.
+
+    def _row(self, item: BatchItem) -> Optional[int]:
+        return next((row for row, i in enumerate(self._items) if i is item), None)
+
+    def _on_worker_started(self, item: BatchItem) -> None:
+        row = self._row(item)
+        if row is not None:
+            self.item_started.emit(row)
+
+    def _on_worker_progress(self, item: BatchItem, percentage: int, message: str) -> None:
+        row = self._row(item)
+        if row is not None:
+            self.item_progress.emit(row, percentage, message)
+
+    def _on_worker_finished(self, item: BatchItem, result: object) -> None:
+        row = self._row(item)
+        if row is not None:
+            self.item_finished.emit(row, result)
+
+    def _on_worker_error(self, item: BatchItem, error: str) -> None:
+        row = self._row(item)
+        if row is not None:
+            self.item_error.emit(row, error)
 
     def cancel(self):
         """Cancel the current batch processing without waiting:
@@ -505,8 +536,8 @@ class BatchProcessor(QObject):
                 continue
 
             # Generate output filename
-            base_name = os.path.splitext(item.filename)[0]
             ext = 'txt' if format_key in ('txt', 'txt_ts') else format_key
+            base_name = free_stem(output_dir, os.path.splitext(item.filename)[0], (ext,))
             output_path = os.path.join(output_dir, f"{base_name}.{ext}")
 
             try:

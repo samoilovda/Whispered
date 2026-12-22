@@ -138,3 +138,27 @@ def test_deleting_a_record_removes_its_cut(setup, process_events):
     assert store.get_cut_plan(a)
     store.delete(a)
     assert store.get_cut_plan(a) is None
+
+
+def test_edl_uses_the_videos_own_frame_rate(setup, monkeypatch, tmp_path, process_events):
+    """"30" is chosen (the default) and the video is really 29.97."""
+    import time
+
+    import config
+    from PyQt6.QtWidgets import QFileDialog
+
+    make, _store, a, _b = setup
+    window = make()
+    window._open_record_view(a)
+    config.get_config().video_fps = 30
+    config.get_config().video_drop_frame = False
+    out = tmp_path / "cut.edl"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_a, **_k: (str(out), ""))
+    monkeypatch.setattr("video_input.probe_frame_rate", lambda _p: 30000 / 1001)
+    monkeypatch.setattr(window.cut_view, "get_kept_segments", lambda: [Segment(3600.0, 3601.0, "x")])
+    window._export_edl()
+    deadline = time.monotonic() + 5
+    while not out.exists() and time.monotonic() < deadline:
+        process_events()
+    process_events()
+    assert "00:59:56:12" in out.read_text()
