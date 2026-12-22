@@ -487,3 +487,45 @@ class TestKeyringWritesOnlyOnChange:
         assert KEYRING_SENTINEL not in written
         data = json.loads(config_module.CONFIG_FILE.read_text(encoding="utf-8"))
         assert data["yt_openai_api_key"] == KEYRING_SENTINEL
+
+
+class TestBrokenConfigFile:
+    """A typo in config.json must not cost the user the stored keys."""
+
+    def test_the_keys_survive_and_the_file_is_kept(self, fake_keyring, monkeypatch):
+        deleted = []
+        monkeypatch.setattr(config_module.secrets_store, "delete_secret", deleted.append)
+        fake_keyring.store.update(yt_openai_api_key="sk-1", yt_oauth_client_secret="s")
+        broken = '{"theme": "light",, "yt_openai_api_key": "x"}'
+        config_module.CONFIG_FILE.write_text(broken, encoding="utf-8")
+
+        cfg = Config.load()
+        assert cfg.save()
+
+        assert deleted == []
+        assert fake_keyring.store == {"yt_openai_api_key": "sk-1", "yt_oauth_client_secret": "s"}
+        kept = config_module.CONFIG_FILE.with_name("config.json.broken")
+        assert kept.read_text(encoding="utf-8") == broken
+        assert Config.load().yt_openai_api_key == "sk-1"
+
+        config_module.CONFIG_FILE.write_text("[]", encoding="utf-8")     # and once more
+        Config.load()
+        assert kept.read_text(encoding="utf-8") == broken
+        assert kept.with_name("config.json.broken-2").exists()
+
+    def test_an_empty_field_never_read_from_the_keyring_deletes_nothing(self, fake_keyring):
+        fake_keyring.store["yt_openai_api_key"] = "sk-1"
+        Config().save()
+        assert fake_keyring.store == {"yt_openai_api_key": "sk-1"}
+
+    def test_clearing_a_key_the_keyring_could_not_show_still_deletes_it(self, fake_keyring, monkeypatch):
+        from core.secrets_store import SecretReadResult
+
+        Config(yt_openai_api_key="sk-1").save()
+        config_module._keyring_state.clear()
+        monkeypatch.setattr(config_module.secrets_store, "read_secret",
+                            lambda name: SecretReadResult(backend_error=True))
+        cfg = Config.load()
+        cfg.yt_openai_api_key = ""
+        cfg.save()
+        assert "yt_openai_api_key" not in fake_keyring.store
