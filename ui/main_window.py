@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from PyQt6.QtWidgets import (
@@ -248,6 +249,15 @@ def _record_subtitle(record: dict) -> str:
     if record.get("model"):
         parts.append(str(record["model"]))
     return "  ·  ".join(parts)
+
+
+@dataclass(frozen=True)
+class _TranscriptionSource:
+    """What a single-file transcription was started with."""
+
+    path: str
+    kind: str       # "file" | "recorder"
+    model: str
 
 
 class MainWindow(QMainWindow):
@@ -1537,14 +1547,19 @@ class MainWindow(QMainWindow):
 
     def _on_live_finished(self, result: TranscriptionResult, source_path: str):
         self.live_view.stop_clock()
+        # Whatever record is open now is not the Live one: finish it first.
+        self._prepare_leave(force=True)
+        self._clear_open_record()
         self._source_filepath = source_path or None
         self._record_source_path = None
         self._source_kind = "live"
         self._transcription_start = self.live_runtime.started_at
         record_id = self.live_session.checkpoint.history_record_id
         if record_id is not None:
+            # Even if this write fails the record exists, with the text of
+            # the last checkpoint.
+            self._last_record_id = record_id
             if finalize_live_record(record_id, result):
-                self._last_record_id = record_id
                 self.library_view.refresh()
             self._save_live_notes()
             self._on_finished(result, open_record=False, save_history=False)
@@ -2157,7 +2172,13 @@ class MainWindow(QMainWindow):
             logger.warning("Failed to save review marks for record %s: %s", record_id, exc)
 
     def _on_recording_ready(self, filepath: str):
-        """Load a freshly-recorded WAV into the file selector."""
+        """Load a freshly-recorded WAV into the file selector — or queue it
+        when a transcription is running: the selected file is that run's."""
+        if self.operations.asr_holder() is not None:
+            self.batch_panel.add_files([filepath])
+            self.status_bar.show_queue(True)
+            show_toast(self, tr("recording_offer_queued"), kind="info")
+            return
         self.file_selector.set_file(filepath)
         self._source_kind = "recorder"
 
@@ -2512,21 +2533,7 @@ class MainWindow(QMainWindow):
         # Select is done (file chosen); Extract is the first active stage
         self.progress_timeline.setVisible(True)
         self.progress_timeline.set_stage(1, 0)
-        self.transcript_view.clear()
-        self.cleaned_view.clear()
-        self.article_view.clear()
-        self.chat_panel.clear_transcript()
-        self._cancel_insights_job()
-        self.insights_panel.clear()
-        self.subtitle_view.clear()
-        self.clips_view.clear()
-        self._cancel_youtube_job()
-        self.youtube_panel.clear()
-        self._cancel_book_job()
-        self.book_panel.clear_book()
-        self.cut_view.clear()
-        self._cleaned_text = None
-        self._last_record_id = None
+        self._clear_open_record()
 
         self._transcription_start = time.monotonic()
         self._language_fell_back = False
@@ -2536,6 +2543,9 @@ class MainWindow(QMainWindow):
 
         vocab = recipe_whisper_terms(recipe.params.get("vocabulary")) + (get_config().custom_vocabulary or [])
         prompt = _build_initial_prompt(vocab) if vocab else None
+        # What this run is about, fixed now: by the time it ends another
+        # record, recording or file may be selected in the window.
+        source = _TranscriptionSource(filepath, self._source_kind, model or "")
         # Start transcription
         cfg = get_config()
         self.transcriber.transcribe(
@@ -2557,9 +2567,47 @@ class MainWindow(QMainWindow):
             use_gpu=self._use_gpu,
             asr_engine=cfg.asr_engine,
             on_progress=self._on_progress,
-            on_finished=self._on_finished,
+            on_finished=lambda result: self._on_transcribed(source, result),
             on_error=self._on_error
         )
+
+    def _clear_open_record(self) -> None:
+        """Empty every panel of the open record before another takes its
+        place; the caller has already saved a pending edit."""
+        # First, so that closing the editor can't touch the record's draft.
+        self._last_record_id = None
+        self.transcript_view.clear()
+        self._cancel_clean_job()
+        self.cleaned_view.clear()
+        self._cancel_article_job()
+        self.article_view.clear()
+        self.chat_panel.clear_transcript()
+        self._cancel_insights_job()
+        self.insights_panel.clear()
+        self.subtitle_view.clear()
+        self.clips_view.clear()
+        self._cancel_youtube_job()
+        self.youtube_panel.clear()
+        self._cancel_book_job()
+        self.book_panel.clear_book()
+        self.cut_view.clear()
+        self._cleaned_text = None
+
+    def _on_transcribed(self, source: "_TranscriptionSource", result: TranscriptionResult) -> None:
+        """The file transcription finished: return the window to the file it
+        was started with, then open the result."""
+        # Another record may have been opened meanwhile: its edit is saved
+        # to it (or kept as its draft) and its panels are emptied.
+        self._prepare_leave(force=True)
+        self._clear_open_record()
+        if self._source_filepath != source.path:
+            if os.path.isfile(source.path):
+                self.file_selector.set_file(source.path)
+            else:
+                self.file_selector.clear_selection()
+        self._source_filepath = source.path
+        self._source_kind = source.kind
+        self._on_finished(result, model=source.model)
 
     def _cancel_operation(self, key: "str | None" = None) -> None:
         """Cancel button / a panel's own Cancel: see OperationController."""
@@ -2837,8 +2885,10 @@ class MainWindow(QMainWindow):
         result: TranscriptionResult,
         open_record: bool = True,
         save_history: bool = True,
+        model: str | None = None,
     ):
-        """Handle transcription completion."""
+        """Handle transcription completion. *model* is the one the run was
+        started with (default: the controls' current choice)."""
         # A result can't be refused: an invalid open edit is kept as a draft.
         self._prepare_leave(force=True)
         self.transcript_view.set_result(result)
@@ -2864,7 +2914,7 @@ class MainWindow(QMainWindow):
             self._save_to_history(
                 result,
                 source_path=self._source_filepath or "",
-                model=self.model_combo.currentData() or "",
+                model=(self.model_combo.currentData() or "") if model is None else model,
                 speaker_names=getattr(self.transcript_view, "_speaker_names", {}),
             )
 
