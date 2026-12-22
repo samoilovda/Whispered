@@ -18,8 +18,10 @@ Invariants
 - Single terminal outcome: exactly one of "success" (valid WAV file returned
   by stop()) or "failure" (error_occurred emitted, None returned by stop()).
 - Atomic write: data goes to ``<target>.part`` in the same directory;
-  on clean finish → ``os.fsync`` + ``os.replace``.  On failure/cancel the
-  ``.part`` file is removed.
+  on clean finish → ``os.fsync`` + ``os.replace``.
+- Recorded audio is never deleted: on failure the ``.part`` file is kept (as
+  ``REC_….partial.wav`` where possible) and the error message says where it
+  is. Only a file without any audio is removed.
 """
 
 from __future__ import annotations
@@ -35,8 +37,10 @@ from typing import Any, Callable, Optional
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from core.i18n import tr
 from core.logger import get_logger
 from core.paths import data_dir
+from core.recording_recovery import keep_partial
 
 logger = get_logger(__name__)
 
@@ -57,6 +61,9 @@ _DATA_DIR = data_dir() / "recordings"
 # Each chunk is _BLOCKSIZE samples × 2 bytes = 3200 bytes; 5 s = 50 chunks.
 # Formula: (5 * _SAMPLE_RATE / _BLOCKSIZE) = 5 * 16000 / 1600 = 50.
 _QUEUE_MAXSIZE: int = 50
+
+# How long stop() waits for the writer to put the buffered audio on disk.
+_DRAIN_TIMEOUT_S: float = 5.0
 
 
 def _rms(block) -> float:
@@ -107,10 +114,14 @@ class Recorder(QObject):
     -------
     level_changed(float)  — RMS level in [0, 1], emitted at ~10 Hz
     error_occurred(str)   — error message (exactly once per failed recording)
+    write_failed()        — the file can no longer be written; emitted from
+                            the writer thread so the owner calls stop() at
+                            once instead of recording into nowhere
     """
 
     level_changed = pyqtSignal(float)
     error_occurred = pyqtSignal(str)
+    write_failed = pyqtSignal()
 
     def __init__(
         self,
@@ -132,6 +143,10 @@ class Recorder(QObject):
         # Bounded queue: overflow drops newest frames (callback never blocks)
         self._q: queue.Queue = queue.Queue(maxsize=_QUEUE_MAXSIZE)
         self._writer_thread: Optional[threading.Thread] = None
+        # Tells the writer to finish what is queued and exit. Each recording
+        # has its own queue and events, so a writer stuck on a dead disk
+        # can't touch the next recording.
+        self._writer_stop: threading.Event = threading.Event()
         self._elapsed_frames: int = 0
         # Overflow / drop tracking
         self._dropped_frames: int = 0
@@ -167,20 +182,21 @@ class Recorder(QObject):
 
         self._elapsed_frames = 0
         self._dropped_frames = 0
-        self._writer_fatal.clear()
+        self._writer_fatal = threading.Event()
+        self._writer_stop = threading.Event()
         self._error_emitted.clear()
         self._writer_error_msg = ""
         self._output_path = None
         self._part_path = None
 
         if self._write_wav:
-            _DATA_DIR.mkdir(parents=True, exist_ok=True)
             # Microseconds avoid overwriting a just-finished recording when
             # the user starts another one within the same second.
             ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
             self._output_path = str(_DATA_DIR / f"REC_{ts}.wav")
             self._part_path = self._output_path + ".part"
             try:
+                _DATA_DIR.mkdir(parents=True, exist_ok=True)
                 self._wav = wave.open(self._part_path, "wb")
                 if os.name != "nt":
                     os.chmod(self._part_path, 0o600)
@@ -210,7 +226,8 @@ class Recorder(QObject):
             self._stream.start()
         except Exception as exc:
             self._recording.clear()
-            self._cleanup_part()
+            self._close_wav()
+            self._keep_part()
             self._emit_error(f"Cannot open audio device: {exc}")
             return
 
@@ -240,7 +257,10 @@ class Recorder(QObject):
         Returns ``None`` if:
         - recording was never started;
         - the writer thread hit a fatal I/O error;
-        - the writer thread did not drain within the 5 s timeout.
+        - the writer thread did not drain within ``_DRAIN_TIMEOUT_S``.
+
+        In the last two cases the audio recorded so far stays on disk and
+        ``error_occurred`` names the file.
         """
         # Error paths may call stop() after stream initialisation failed.
         if not self._recording.is_set() and self._stream is None and self._wav is None:
@@ -258,26 +278,35 @@ class Recorder(QObject):
         # Signal writer thread to finish when this is a persistent recording.
         drain_ok = True
         if self._writer_thread is not None:
-            self._q.put(None)  # sentinel
-            self._writer_thread.join(timeout=5)
+            # Never block here: the writer may be dead or stuck and the queue
+            # full. The event alone ends the writer; the sentinel only spares
+            # it the wait for the next queue timeout.
+            self._writer_stop.set()
+            try:
+                self._q.put_nowait(None)
+            except queue.Full:
+                pass
+            self._writer_thread.join(timeout=_DRAIN_TIMEOUT_S)
             if self._writer_thread.is_alive():
-                logger.error("Recorder: writer thread did not stop within 5 s")
+                logger.error("Recorder: writer thread did not stop in time")
                 drain_ok = False
             self._writer_thread = None
 
-        # Close WAV before deciding on success
-        if self._wav is not None:
-            try:
-                self._wav.close()
-            except Exception as exc:  # noqa: BLE001 - the recording's outcome is decided below
-                logger.warning("Closing the WAV file failed: %s", exc)
-            self._wav = None
+        if not drain_ok:
+            # The writer still owns the file: don't close, rename or delete it.
+            part, self._part_path, self._wav = self._part_path, None, None
+            self._emit_error(self._failure_message(tr("recorder_error_disk_stuck"), part))
+            return None
 
-        # Determine outcome
-        writer_ok = not self._writer_fatal.is_set()
-        success = drain_ok and writer_ok
+        # A failed close means the last buffered audio did not reach the disk
+        close_error = self._close_wav()
 
-        if success and self._part_path and self._output_path:
+        if self._writer_fatal.is_set() or close_error:
+            reason = self._writer_error_msg or close_error or "WAV writer error"
+            self._emit_error(self._failure_message(reason, self._keep_part()))
+            return None
+
+        if self._part_path and self._output_path:
             try:
                 # fsync the .part file via re-opening in binary mode
                 with open(self._part_path, "r+b") as fh:
@@ -286,8 +315,7 @@ class Recorder(QObject):
                 os.replace(self._part_path, self._output_path)
             except OSError as exc:
                 logger.error("Recorder: atomic replace failed: %s", exc)
-                self._cleanup_part()
-                self._emit_error(f"Recording save failed: {exc}")
+                self._emit_error(self._failure_message(str(exc), self._keep_part()))
                 return None
             path = self._output_path
             logger.info("Recording stopped: %s (%d frames)", path, self._elapsed_frames)
@@ -297,16 +325,12 @@ class Recorder(QObject):
                     self._dropped_frames,
                 )
             return path
-
-        # Failure path: remove the .part file and emit error
-        self._cleanup_part()
-        if not writer_ok and not self._error_emitted.is_set():
-            self._emit_error(
-                self._writer_error_msg or "Recording failed: WAV writer error"
-            )
-        elif not drain_ok and not self._error_emitted.is_set():
-            self._emit_error("Recording failed: writer thread did not drain in time")
         return None
+
+    @property
+    def has_write_failed(self) -> bool:
+        """Whether the current recording can no longer be written to disk."""
+        return self._writer_fatal.is_set()
 
     def is_recording(self) -> bool:
         return self._recording.is_set()
@@ -323,15 +347,29 @@ class Recorder(QObject):
             self._error_emitted.set()
             self.error_occurred.emit(msg)
 
-    def _cleanup_part(self) -> None:
-        """Remove the .part staging file if it exists."""
-        if self._part_path:
-            try:
-                if os.path.exists(self._part_path):
-                    os.unlink(self._part_path)
-            except OSError as exc:
-                logger.debug("Recorder: could not remove .part file: %s", exc)
-            self._part_path = None
+    def _close_wav(self) -> str:
+        """Close the WAV file; returns the error text, or "" if it went well."""
+        wav, self._wav = self._wav, None
+        if wav is None:
+            return ""
+        try:
+            wav.close()
+        except Exception as exc:  # noqa: BLE001 - reported by the caller as the recording's outcome
+            logger.warning("Closing the WAV file failed: %s", exc)
+            return str(exc) or type(exc).__name__
+        return ""
+
+    def _keep_part(self) -> Optional[str]:
+        """Keep the audio of a failed recording; returns where it is, or
+        None if nothing was recorded."""
+        part, self._part_path = self._part_path, None
+        return keep_partial(part) if part else None
+
+    @staticmethod
+    def _failure_message(reason: str, kept: Optional[str]) -> str:
+        if kept:
+            return tr("recorder_error_kept", error=reason, path=kept)
+        return tr("recorder_error_nothing_recorded", error=reason)
 
     def _audio_callback(self, indata, frames, time_info, status):
         if status:
@@ -339,7 +377,9 @@ class Recorder(QObject):
         if not self._paused.is_set():
             try:
                 chunk = bytes(indata)
-                if self._write_wav:
+                if self._write_wav and self._writer_fatal.is_set():
+                    self._dropped_frames += frames   # nobody is reading the queue any more
+                elif self._write_wav:
                     try:
                         self._q.put_nowait(chunk)
                     except queue.Full:
@@ -362,25 +402,32 @@ class Recorder(QObject):
     def _writer(self):
         """Background thread: drains queue and writes to WAV file.
 
-        Exits cleanly on sentinel (None).  On I/O exception sets
-        ``_writer_fatal`` and exits; the error is surfaced in ``stop()``.
+        Exits on the sentinel (None), or once ``_writer_stop`` is set and the
+        queue is empty.  On I/O exception sets ``_writer_fatal``, emits
+        ``write_failed`` and exits; the error is surfaced in ``stop()``.
         """
+        # This recording's own objects: a later start() replaces them.
+        q, wav = self._q, self._wav
+        fatal, stopping = self._writer_fatal, self._writer_stop
         while True:
-            chunk = self._q.get()
+            try:
+                chunk = q.get(timeout=0.2)
+            except queue.Empty:
+                if stopping.is_set():
+                    break
+                continue
             if chunk is None:
                 break
-            if self._wav is not None:
-                try:
-                    self._wav.writeframes(chunk)
-                    self._elapsed_frames += len(chunk) // 2  # int16 → 2 bytes/sample
-                except Exception as exc:
-                    logger.error("WAV write error: %s", exc)
+            if wav is None:
+                continue
+            try:
+                wav.writeframes(chunk)
+            except Exception as exc:
+                logger.error("WAV write error: %s", exc)
+                if fatal is self._writer_fatal:
                     self._writer_error_msg = str(exc)
-                    self._writer_fatal.set()
-                    # Drain remaining items so stop() can join quickly
-                    try:
-                        while True:
-                            self._q.get_nowait()
-                    except queue.Empty:
-                        pass
-                    break
+                    fatal.set()
+                    self.write_failed.emit()
+                break
+            if q is self._q:
+                self._elapsed_frames += len(chunk) // 2  # int16 → 2 bytes/sample
