@@ -1550,6 +1550,15 @@ class HistoryStore:
                                (source_path,)).fetchone()
         return row[0] if row is not None else None
 
+    def known_sources(self) -> "set[str]":
+        """Every file a record, a queue item or a finished run came from."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT source_path FROM transcripts UNION SELECT media_path FROM transcripts "
+                "UNION SELECT source_path FROM queue_items UNION SELECT source_path FROM processed_sources"
+            ).fetchall()
+        return {row[0] for row in rows if row[0]}
+
     def last_transcribed_at(self, source_path: str) -> Optional[str]:
         """When *source_path* last became a record or a finished queue item
         (for files done before ``processed_sources`` existed)."""

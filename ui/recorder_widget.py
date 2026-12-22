@@ -207,7 +207,12 @@ class RecorderWidget(QWidget):
         set_role(self._status_label, "success-text")
         self._timer.start()
 
-    def _stop_recording(self):
+    def finish_recording(self) -> Optional[str]:
+        """Stop and return the finished file instead of announcing it
+        (``file_ready``); None if it failed (``error`` was emitted)."""
+        return self._stop_recording(announce=False)
+
+    def _stop_recording(self, announce: bool = True) -> Optional[str]:
         self._timer.stop()
         rec = self._get_recorder()
         # Reset the controls first: stop() may report an error, and its text
@@ -224,8 +229,9 @@ class RecorderWidget(QWidget):
         self._status_label.setText(tr("recorder_ready"))
         set_role(self._status_label, "muted")
         path = rec.stop()
-        if path:
+        if path and announce:
             self.file_ready.emit(path)
+        return path
 
     def _on_pause_toggled(self, paused: bool):
         rec = self._get_recorder()

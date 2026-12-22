@@ -13,7 +13,7 @@ import os
 import struct
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from core.logger import get_logger
 from core.paths import data_dir
@@ -105,3 +105,25 @@ def keep_partial(part: str | Path) -> Optional[str]:
         logger.warning("Could not rename the unfinished recording %s: %s", part, exc)
         return str(part)
     return str(target)
+
+
+def find_unprocessed(known: "set[str]", dismissed: "set[str]") -> list[Path]:
+    """The app's own recordings nobody has dealt with, oldest first: not in
+    *known* (source paths of records, queue items and finished work), not
+    in *dismissed* (file names), at least a second long. Changes nothing."""
+    folder = recordings_dir()
+    if not folder.is_dir():
+        return []
+    found = []
+    for path in sorted(folder.iterdir()):
+        if not path.name.startswith("REC_") or not path.name.endswith((".wav", PART_SUFFIX)):
+            continue
+        if str(path) in known or path.name in dismissed or audio_seconds(path) < 1.0:
+            continue
+        try:
+            if time.time() - path.stat().st_mtime < _ACTIVE_SECONDS:
+                continue
+        except OSError:
+            continue
+        found.append(path)
+    return found

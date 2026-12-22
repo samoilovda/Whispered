@@ -68,6 +68,7 @@ from ui.youtube_publish_controller import YouTubePublishController
 from ui.live_session_controller import LiveSessionController
 from ui.recipe_run_controller import RecipeRunController
 from ui.recording_offer_dialog import RecordingOfferDialog
+from ui.recording_recovery_controller import RecordingRecoveryController
 from application.steps import (
     STEP_DEFINITIONS,
     STEP_REGISTRY,
@@ -401,6 +402,10 @@ class MainWindow(QMainWindow):
         if restored:
             self.status_bar.show_queue(True)
             show_toast(self, tr("queue_restored", count=restored), kind="info")
+        # Recordings a crash, a disk error or an early close left behind.
+        self.recording_recovery = RecordingRecoveryController(self)
+        self._shutdownables.append(self.recording_recovery)
+        QTimer.singleShot(0, self.recording_recovery.offer)
         # A job_runs row can only stay 'running' while the process that
         # wrote it is alive (see run_store.save_run's docstring) — one
         # still 'running' at startup means that process died mid-run
@@ -443,7 +448,7 @@ class MainWindow(QMainWindow):
         panel's private state (``book_panel._batch_worker``). See
         ui/shutdownable.py.
         """
-        if not self._prepare_leave():
+        if not self._prepare_leave() or not self.recording_recovery.finish_before_close():
             event.ignore()
             return
         self._save_window_state()

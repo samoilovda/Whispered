@@ -191,6 +191,9 @@ class Config:
     # offered again at the next start and an hour later (audit 2026-11-04
     # W07 — "Later" used to mean "never").
     recording_offers_waiting: list = field(default_factory=list)
+    # The app's own recordings the user declined to process: file names
+    # that are not offered again at startup (ui/recording_recovery_controller.py).
+    recordings_dismissed: list = field(default_factory=list)
 
     # Export formats last selected in the Record view's Export menu
     # (see ui/record_view.py). Persisted so the choice survives restarts.
