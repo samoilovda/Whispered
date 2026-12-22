@@ -162,6 +162,7 @@ class BatchPanel(QWidget):
         # Called with a recipe key, or None for the start screen's recipe.
         self.snapshot_provider: Optional[Callable[[Optional[str]], QueueSnapshot]] = None
         self._book_worker: BookBatchWorker | None = None
+        self._book_items: list[BatchItem] = []
         self._registry = WorkerRegistry(parent=self)
         self._i18n = Retranslator()
         self._setup_ui()
@@ -436,6 +437,9 @@ class BatchPanel(QWidget):
         if not items:
             self._on_batch_finished()
             return
+        # The worker reports positions in this list; the visible one may
+        # change while it runs.
+        self._book_items = items
         worker = BookBatchWorker([item.filepath for item in items], parent=self)
         worker.file_started.connect(self._on_book_started)
         worker.file_progress.connect(self._on_book_progress)
@@ -446,29 +450,35 @@ class BatchPanel(QWidget):
         self._registry.register(worker, name="book_batch")
         worker.start()
 
+    def _refresh_row(self, item: BatchItem) -> None:
+        for row, listed in enumerate(self.processor.items):
+            if listed is item:
+                self._update_item_widget(row)
+                return
+
     def _on_book_started(self, index: int, _total: int, _filename: str) -> None:
-        item = self.processor.items[index]
+        item = self._book_items[index]
         item.status = BatchStatus.PROCESSING
-        self._update_item_widget(index)
+        self._refresh_row(item)
 
     def _on_book_progress(self, index: int, percentage: int, message: str) -> None:
-        item = self.processor.items[index]
+        item = self._book_items[index]
         item.progress = percentage
         item.message = message
-        self._update_item_widget(index)
+        self._refresh_row(item)
 
     def _on_book_finished(self, index: int, result) -> None:
-        item = self.processor.items[index]
+        item = self._book_items[index]
         item.status = BatchStatus.COMPLETE
         item.progress = 100
         item.result = result
-        self._update_item_widget(index)
+        self._refresh_row(item)
 
     def _on_book_error(self, index: int, error: str) -> None:
-        item = self.processor.items[index]
+        item = self._book_items[index]
         item.status = BatchStatus.ERROR
         item.error = error
-        self._update_item_widget(index)
+        self._refresh_row(item)
 
     def _on_book_batch_finished(self, _completed: int, _total: int) -> None:
         self._book_worker = None
