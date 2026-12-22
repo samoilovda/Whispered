@@ -10,7 +10,7 @@ from dataclasses import dataclass
 # Ensure project root is on the path so timeline_export can import core.logger
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from timeline_export import seconds_to_timecode, build_edl, write_edl
+from timeline_export import build_edl, rate_for_source, seconds_to_timecode, write_edl
 
 
 # ---------------------------------------------------------------------------
@@ -166,3 +166,44 @@ class TestWriteEdl:
             content = f.read()
         assert "TITLE: TestWrite" in content
         assert "FCM: NON-DROP FRAME" in content
+
+
+# ---------------------------------------------------------------------------
+# NTSC rates (23.976 / 29.97 / 59.94)
+# ---------------------------------------------------------------------------
+
+class TestNtscRates:
+    def test_an_hour_at_2997_non_drop(self):
+        assert seconds_to_timecode(3600.0, 29.97) == "00:59:56:12"
+        assert seconds_to_timecode(3600.0, 30000 / 1001) == "00:59:56:12"
+
+    def test_an_hour_at_23976(self):
+        assert seconds_to_timecode(3600.0, 23.976) == "00:59:56:10"
+
+    def test_drop_frame_is_the_same_for_2997_and_nominal_30(self):
+        assert seconds_to_timecode(3600.0, 29.97, True) == seconds_to_timecode(3600.0, 30, True)
+
+    def test_a_real_30_is_untouched(self):
+        assert seconds_to_timecode(3600.0, 30) == "01:00:00:00"
+
+    def test_the_sources_own_rate_wins_over_its_rounded_name(self):
+        assert rate_for_source(30, 30000 / 1001) == 30000 / 1001
+        assert rate_for_source(24, 24000 / 1001) == 24000 / 1001
+        assert rate_for_source(29.97, 30.0) == 30.0
+        assert rate_for_source(25, 30000 / 1001) == 25      # a deliberate other timeline
+        assert rate_for_source(30, None) == 30
+
+
+def test_probe_frame_rate_never_guesses(monkeypatch):
+    import video_input
+
+    def answer(stdout):
+        monkeypatch.setattr(video_input, "resolve_tool", lambda _n: "/ffprobe")
+        monkeypatch.setattr(video_input.subprocess, "run",
+                            lambda *_a, **_k: type("R", (), {"stdout": stdout, "returncode": 0})())
+        return video_input.probe_frame_rate("x.mp4")
+
+    assert answer('{"streams": [{"r_frame_rate": "30000/1001"}]}') == 30000 / 1001
+    assert answer('{"streams": []}') is None
+    assert answer('{"streams": [{"r_frame_rate": "0/0"}]}') is None
+    assert answer("") is None

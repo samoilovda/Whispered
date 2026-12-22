@@ -284,6 +284,7 @@
   "status_no_gpu": "GPU не найден — только CPU",
   "status_no_segments": "Нет выбранных сегментов для экспорта",
   "status_switched_device": "Переключено на: {device}",
+  "status_exporting_edl": "Экспорт EDL…",
   "status_batch_starting": "Запуск пакетной обработки...",
   "status_batch_item": "Пакет {current}/{total}: {name}",
   "status_batch_done": "Пакет готов: расшифровано {done} из {total}",

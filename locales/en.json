@@ -283,6 +283,7 @@
   "status_no_gpu": "No GPU available — CPU only mode",
   "status_no_segments": "No segments selected for export",
   "status_switched_device": "Switched to: {device}",
+  "status_exporting_edl": "Exporting EDL…",
   "status_batch_starting": "Starting batch processing...",
   "status_batch_item": "Batch {current}/{total}: {name}",
   "status_batch_done": "Batch finished: {done} of {total} transcribed",

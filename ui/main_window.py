@@ -90,7 +90,7 @@ from core.logger import get_logger
 from core.i18n import tr, on_language_changed
 from core.worker_registry import WorkerRegistry
 from transcriber import LANGUAGE_FALLBACK_MESSAGE, LANGUAGE_UNCERTAIN_MESSAGE, _build_initial_prompt
-from timeline_export import write_edl
+from timeline_export import rate_for_source, write_edl
 from video_edit import mark_pauses
 from video_cut import assemble_draft
 from core.live.runtime import LiveRuntime
@@ -4039,17 +4039,25 @@ class MainWindow(QMainWindow):
         )
         if not filepath:
             return
-        try:
+        chosen, drop_frame = cfg.video_fps, cfg.video_drop_frame
+
+        def write(_cancelled) -> None:
+            from video_input import probe_frame_rate
+
             write_edl(
                 segs, filepath,
-                fps=cfg.video_fps,
-                drop_frame=cfg.video_drop_frame,
+                fps=rate_for_source(chosen, probe_frame_rate(src)),
+                drop_frame=drop_frame,
                 title=os.path.splitext(clip_name)[0],
                 clip_name=clip_name,
             )
-            show_toast(self, tr("toast_edl_exported", name=os.path.basename(filepath)), kind="success")
-        except Exception as e:
-            QMessageBox.critical(self, tr("error_export"), str(e))
+
+        self.export_flow.run_call(
+            write,
+            lambda _r: show_toast(
+                self, tr("toast_edl_exported", name=os.path.basename(filepath)), kind="success"),
+            tr("status_exporting_edl"),
+        )
 
     def _mark_pauses(self, threshold: float):
         """Run algorithmic pause/filler detection and uncheck matched segments."""

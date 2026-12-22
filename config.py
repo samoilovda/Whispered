@@ -43,7 +43,7 @@ _VALID_YT_LANGUAGES = frozenset({"", "Russian", "English"})
 _VALID_THEMES = frozenset({"dark", "light"})
 _VALID_TEXT_SCALES = frozenset({100, 125, 150, 200})
 _VALID_PERFORMANCE_MODES = frozenset({"efficiency", "balanced", "performance"})  # utils.PERFORMANCE_MODES
-_VALID_FPS = frozenset({24, 25, 30, 60})
+_VALID_FPS = frozenset({23.976, 24, 25, 29.97, 30, 59.94, 60})
 _VALID_UI_LANGUAGES = frozenset({"auto", "en", "ru"})
 _VALID_ASR_ENGINES = frozenset({"auto", "whisper", "gigaam-v4", "cohere-t2"})
 _VALID_COHERE_VARIANTS = frozenset({"cohere-t2-nano", "cohere-t2"})
@@ -81,7 +81,7 @@ class Config:
     book_temperature: float = 0.3         # low temp for precision, not creativity
 
     # Video pipeline settings
-    video_fps: int = 30                   # 24 | 25 | 30 | 60
+    video_fps: float = 30                 # one of _VALID_FPS
     video_drop_frame: bool = False        # DF timecode (only meaningful for 30/60 == 29.97/59.94)
 
     # Transcription defaults (used by settings dialog)
