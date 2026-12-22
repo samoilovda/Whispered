@@ -283,3 +283,55 @@ def test_an_own_recording_from_the_queue_is_a_recorder_record(env, monkeypatch):
     for index in range(2):
         _transcribe(window, index, process_events)
     assert {r.source_name: r.source_kind for r in store.list()} == {"a.mp3": "recorder", "b.mp3": "file"}
+
+
+def test_the_watched_folder_does_not_queue_done_files_again(env):
+    import os
+
+    make, store, files, process_events = env
+    window = make()
+    for path in files:
+        window._on_watch_folder_file_found(path)
+    for index in (0, 1):
+        _transcribe(window, index, process_events)
+    window.queue_controller.shutdown()
+    store.delete(store.list()[0].id)            # even a deleted record isn't redone
+
+    again = make()                              # next launch: the folder reports everything
+    for path in files:
+        again._on_watch_folder_file_found(path)
+    waiting = [i.filepath for i in again.batch_panel.processor.items]
+    assert waiting == [files[2]]                # only the one that never ran
+
+    with open(files[0], "ab") as fh:            # the same name, a new file
+        fh.write(b"more")
+    os.utime(files[0], (4_000_000_000, 4_000_000_000))
+    again._on_watch_folder_file_found(files[0])
+    assert [i.filepath for i in again.batch_panel.processor.items] == [files[2], files[0]]
+
+
+def test_files_done_before_the_upgrade_are_recognised_by_their_record(env):
+    make, store, files, process_events = env
+    store.add(_result(), source_path=files[0])
+    with store._connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM processed_sources").fetchone()[0] == 0
+        conn.execute("UPDATE transcripts SET created_at = '2090-01-01T00:00:00+00:00'")
+    assert queue_store.already_processed(files[0])
+    assert not queue_store.already_processed(files[1])
+    with store._connect() as conn:              # changed after it was transcribed
+        conn.execute("UPDATE transcripts SET created_at = '2001-01-01T00:00:00+00:00'")
+    assert not queue_store.already_processed(files[0])
+
+
+def test_a_single_transcription_counts_for_the_watched_folder_too(env, monkeypatch):
+    make, store, files, process_events = env
+    window = make()
+    monkeypatch.setattr(window.recipe_run, "start", lambda *_a, **_k: None)
+    calls = {}
+    monkeypatch.setattr(window, "_ensure_file_asr_models", lambda _r: True)
+    monkeypatch.setattr(window.transcriber, "transcribe", lambda **kw: calls.update(kw))
+    window.file_selector.set_file(files[0])
+    window._start_transcription()
+    calls["on_finished"](_result())
+    window._on_watch_folder_file_found(files[0])
+    assert window.batch_panel.processor.count == 0

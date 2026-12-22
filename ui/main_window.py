@@ -1843,7 +1843,13 @@ class MainWindow(QMainWindow):
     def _on_watch_folder_file_found(self, path: str) -> None:
         """WatchFolderService.file_found (B5b): joins the same queue a
         multi-file drop does (B5a), with the watch folder's own recipe
-        (Config.watch_folder_recipe, audit 2026-11-04 W26)."""
+        (Config.watch_folder_recipe, audit 2026-11-04 W26). After a start
+        the service reports everything in the folder; what was transcribed
+        before stays out."""
+        from application import queue_store
+
+        if queue_store.already_processed(path):
+            return
         self.batch_panel.add_files([path], recipe_key=get_config().watch_folder_recipe or None)
         self.status_bar.show_queue(True)
 
@@ -2607,6 +2613,9 @@ class MainWindow(QMainWindow):
                 self.file_selector.clear_selection()
         self._source_filepath = source.path
         self._source_kind = source.kind
+        from application import queue_store
+
+        queue_store.mark_processed(source.path)
         self._on_finished(result, model=source.model)
 
     def _cancel_operation(self, key: "str | None" = None) -> None:

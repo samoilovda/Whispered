@@ -7,7 +7,9 @@ retrying only change stored state — the queue runs when the user starts it.
 
 from __future__ import annotations
 
+import os
 import uuid
+from datetime import datetime
 from typing import Any, Iterable, Optional
 
 from core.logger import get_logger
@@ -66,6 +68,34 @@ def enqueue(paths: Iterable[str], snapshot: q.QueueSnapshot,
         if item_id is not None:
             added[path] = item_id
     return added
+
+
+def mark_processed(path: str) -> None:
+    """*path*, as it is now, has been transcribed (best effort: a failure
+    only means a watched folder may offer it once more)."""
+    from domain.artifact_provenance import source_fingerprint
+
+    try:
+        _store().mark_source_processed(path, source_fingerprint(path))
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        logger.warning("Could not remember %s as transcribed: %s", path, exc)
+
+
+def already_processed(path: str) -> bool:
+    """Whether this very version of *path* was transcribed before, in this
+    session or an earlier one. A file that changed since then is new."""
+    from domain.artifact_provenance import source_fingerprint
+
+    try:
+        store = _store()
+        known = store.processed_fingerprint(path)
+        if known is not None:
+            return known == source_fingerprint(path)
+        done_at = store.last_transcribed_at(path)
+        return bool(done_at) and os.path.getmtime(path) <= datetime.fromisoformat(done_at).timestamp()
+    except Exception as exc:  # noqa: BLE001 - when unsure, queue it: Start is the user's anyway
+        logger.warning("Could not check whether %s was transcribed: %s", path, exc)
+        return False
 
 
 def item_from_row(row: dict) -> q.QueueItem:

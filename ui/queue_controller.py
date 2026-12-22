@@ -146,6 +146,7 @@ class QueueController(QObject):
         self._accept(item, result)
 
     def _accept(self, item: BatchItem, result: Any) -> None:
+        queue_store.mark_processed(item.filepath)
         record_id = self._save_record(item, result)
         if record_id is None:
             # No record — the history is off or could not be written. The
