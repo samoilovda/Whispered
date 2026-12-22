@@ -429,9 +429,12 @@ def import_archive(
         media_dir = root / "imported_media" / uuid.uuid4().hex[:10]
         source_path = str(media_dir / name)
         if plan.manifest.media_included:
+            unpacked = staging / f"{pm.MEDIA_DIR}{plan.manifest.media_name}"
+            if staging.resolve() not in unpacked.resolve().parents or not unpacked.is_file():
+                raise ProjectError("the media file is missing")
             media_dir.mkdir(parents=True)
             made.append(media_dir)
-            shutil.move(str(staging / f"{pm.MEDIA_DIR}{plan.manifest.media_name}"), source_path)
+            shutil.move(str(unpacked), source_path)
 
         record = dict(record)
         title = str(record.get("title") or "")
