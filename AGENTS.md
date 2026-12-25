@@ -94,17 +94,18 @@ Import rules, enforced by `tests/test_layer_imports.py` and
 
 ## Pre-commit gate
 
-`tests/` and lint run on **system python** (Qt stubbed in `tests/conftest.py`;
-needs pytest, numpy, requests, python-docx, lxml). mypy and `tests_qt/` need
-real PyQt6: run them with `.venv/bin/python` (one-time: `.venv/bin/python -m
+Run everything from `.venv`: on this Mac `python` and `ruff` are not on PATH and
+system `python3` lacks the packages. A worktree has no `.venv` of its own: use the
+one in the main checkout. `tests/` stubs Qt in `tests/conftest.py`; mypy and
+`tests_qt/` need real PyQt6 (one-time: `.venv/bin/python -m
 pip install mypy==1.20.2 types-requests`). CI (`.github/workflows/ci.yml`)
 mirrors this. mypy blocks on every path below; a new top-level module joins
 it here and in `ci.yml`.
 
 ```bash
-ruff check .
-python -m pytest tests/ -q
-python -m compileall -q . -x '.venv|.claude|build|dist|docs/archive'
+.venv/bin/ruff check .
+.venv/bin/python -m pytest tests/ -q
+.venv/bin/python -m compileall -q . -x '.venv|.claude|build|dist|docs/archive'
 .venv/bin/python -m mypy --ignore-missing-imports core/ transcriber.py diarizer.py \
     exporters.py utils.py config.py version.py domain/ application/ infrastructure/ \
     batch_processor.py book_pipeline.py recording_pipeline.py ui/ whispered_cli.py
