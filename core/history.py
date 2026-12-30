@@ -1881,17 +1881,20 @@ class HistoryStore:
             meta.size_delta = meta.char_count - older.char_count if older is not None else 0
         return metas
 
-    def get_transcript_revision(self, revision_id: int) -> Optional[dict[str, Any]]:
+    def get_transcript_revision(
+        self, revision_id: int, *, record_id: Optional[int] = None,
+    ) -> Optional[dict[str, Any]]:
         """Full payload dict for one saved version, or ``None`` — the
         shape ``DocumentSession.apply_result()`` needs to restore it (via
         the same ``_payload_to_dict``/reconstruction path as a normal
-        history record)."""
+        history record). With *record_id*, a version of any other record
+        counts as missing."""
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT json_payload FROM transcript_revisions WHERE id = ?",
+                "SELECT json_payload, record_id FROM transcript_revisions WHERE id = ?",
                 (revision_id,),
             ).fetchone()
-        if row is None:
+        if row is None or (record_id is not None and row["record_id"] != record_id):
             return None
         return _payload_to_dict(row["json_payload"])
 

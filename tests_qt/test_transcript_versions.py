@@ -201,6 +201,80 @@ def test_restore_of_an_unknown_revision_id_does_not_raise(window, process_events
     process_events()
 
 
+def _two_records():
+    from core.history import get_history_store
+
+    store = get_history_store()
+    ids = []
+    for text in ("text of a", "text of b"):
+        record_id = store.add(_result(text), source_path="", source_name=f"{text}.mp3")
+        store.save_current_revision(record_id, _result(text), {})
+        ids.append(record_id)
+    return store, *ids
+
+
+def _stored_text(store, record_id):
+    return store.get_record(record_id)["payload"]["segments"][0]["text"]
+
+
+def test_versions_dialog_closes_when_another_record_opens(window, process_events):
+    _store, a, b = _two_records()
+    window._open_record_view(a)
+    window._open_versions_dialog()
+    dialog = window._versions_dialog
+    assert dialog.isVisible()
+
+    window._open_record_view(b)
+    process_events()
+
+    assert not dialog.isVisible()
+    assert window._versions_dialog is None
+
+
+@pytest.mark.parametrize("leave", [
+    lambda window: window._clear_open_record(),            # a new result takes its place
+    lambda window: window.lifecycle.close_open_record(),   # the record was deleted
+], ids=["replaced", "deleted"])
+def test_versions_dialog_closes_when_the_record_is_left(window, process_events, leave):
+    _store, a, _b = _two_records()
+    window._open_record_view(a)
+    window._open_versions_dialog()
+    dialog = window._versions_dialog
+
+    leave(window)
+    process_events()
+
+    assert not dialog.isVisible()
+
+
+def test_a_version_never_replaces_the_text_of_another_record(
+    window, monkeypatch, process_events,
+):
+    """The other record opens while the confirmation is on screen, as when
+    a transcription finishes in the background."""
+    store, a, b = _two_records()
+    window._open_record_view(a)
+    window._open_versions_dialog()
+    dialog = window._versions_dialog
+    dialog._list.item(0).setSelected(True)
+
+    def confirm(*_args, **_kwargs):
+        window._open_record_view(b)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    shown = []
+    monkeypatch.setattr("ui.main_window.show_toast", lambda _w, text, **_k: shown.append(text))
+    dialog._on_restore_clicked()
+    process_events()
+
+    assert window._last_record_id == b
+    assert _stored_text(store, b) == "text of b"
+    assert window.transcript_view.get_result().full_text == "text of b"
+    assert _stored_text(store, a) == "text of a"
+    assert len(shown) == 1
+
+
 def test_restore_without_an_open_record_is_a_noop(window, process_events):
     window._restore_transcript_revision(1)  # _last_record_id is still None
     process_events()

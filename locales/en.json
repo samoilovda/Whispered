@@ -460,6 +460,7 @@
   "versions_row_label": "{date} · {words} words · {delta}",
   "versions_restore_action": "Restore",
   "versions_restore_confirm": "Replace the current transcript with this version? This creates a new version rather than deleting anything.",
+  "versions_restore_unavailable": "The version was not restored: it belongs to another record or no longer exists.",
   "versions_diff_no_changes": "No differences between these versions.",
   "btn_close": "Close",
   "file_drop_title": "Drop an audio or video file here",

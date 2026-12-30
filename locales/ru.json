@@ -461,6 +461,7 @@
   "versions_row_label": "{date} · {words} слов · {delta}",
   "versions_restore_action": "Восстановить",
   "versions_restore_confirm": "Заменить текущий транскрипт этой версией? Это создаст новую версию, а не удалит существующие.",
+  "versions_restore_unavailable": "Версия не восстановлена: она относится к другой записи или уже удалена.",
   "versions_diff_no_changes": "Различий между этими версиями нет.",
   "btn_close": "Закрыть",
   "file_drop_title": "Перетащите сюда аудио- или видеофайл",
