@@ -89,6 +89,7 @@ class DocumentLifecycleController:
         """The open record no longer exists: leave it and show a new draft."""
         host = self._host
         host._last_record_id = None
+        host._close_versions_dialog()
         host._last_persist_ok = True
         host._listen = None
         host._listen_queue = []

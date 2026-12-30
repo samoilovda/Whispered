@@ -2436,14 +2436,20 @@ class MainWindow(QMainWindow):
             return
         from ui.transcript_versions_dialog import TranscriptVersionsDialog
 
-        if self._versions_dialog is not None:
-            self._versions_dialog.close()
+        self._close_versions_dialog()
         dialog = TranscriptVersionsDialog(self._last_record_id, parent=self)
         dialog.restore_requested.connect(self._restore_transcript_revision)
         self._versions_dialog = dialog
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
+
+    def _close_versions_dialog(self) -> None:
+        """The dialog lists the versions of one record; it goes away with
+        that record instead of offering them for the next one."""
+        if self._versions_dialog is not None:
+            self._versions_dialog.close()
+            self._versions_dialog = None
 
     def _restore_transcript_revision(self, revision_id: int) -> None:
         """Apply a saved transcript version through DocumentSession.
@@ -2464,8 +2470,13 @@ class MainWindow(QMainWindow):
         try:
             from core.history import get_history_store
             store = get_history_store()
-            payload = store.get_transcript_revision(revision_id)
+            # Another record can open while the confirmation is still on
+            # screen (a finished transcription does that): its text must not
+            # be replaced with this one's.
+            payload = store.get_transcript_revision(
+                revision_id, record_id=self._last_record_id)
             if payload is None:
+                show_toast(self, tr("versions_restore_unavailable"), kind="warning")
                 return
             result = _result_from_payload(payload)
             self.transcript_view.set_result(result)
@@ -2587,6 +2598,7 @@ class MainWindow(QMainWindow):
         place; the caller has already saved a pending edit."""
         # First, so that closing the editor can't touch the record's draft.
         self._last_record_id = None
+        self._close_versions_dialog()
         self.transcript_view.clear()
         self._cancel_clean_job()
         self.cleaned_view.clear()
@@ -3214,6 +3226,7 @@ class MainWindow(QMainWindow):
 
             result = _result_from_payload(payload)
             self._last_record_id = record_id
+            self._close_versions_dialog()
             self._source_kind = record.get("source_kind", "file")
             # set_result honours result.speaker_names, restoring renames.
             self.transcript_view.set_result(result)

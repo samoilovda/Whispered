@@ -566,6 +566,14 @@ class TestTranscriptRevisions:
     def test_get_transcript_revision_of_an_unknown_id_is_none(self, store):
         assert store.get_transcript_revision(999) is None
 
+    def test_get_transcript_revision_ignores_a_version_of_another_record(self, store):
+        mine = store.add(_make_result(), "/tmp/a.wav")
+        other = store.add(_make_result(), "/tmp/b.wav")
+        version_id = store.add_transcript_revision(mine, "rev1", self._payload("hello"))
+
+        assert store.get_transcript_revision(version_id, record_id=mine) is not None
+        assert store.get_transcript_revision(version_id, record_id=other) is None
+
     def test_pruning_keeps_the_first_version_and_the_newest_n_minus_one(self, store):
         rid = store.add(_make_result(), "/tmp/a.wav")
         first_id = store.add_transcript_revision(rid, "rev0", self._payload("v0"))
